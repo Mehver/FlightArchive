@@ -6,6 +6,8 @@ import { api, ApiError } from '../api/client';
 import type { ResourceReviewRow } from '../api/types';
 import type { MappingEntry } from '../rfg/api';
 import type { TranslationKey } from '../i18n';
+import { useTranslation } from '../i18n';
+import { useOptionalFeedback } from '../feedback/FeedbackCenter';
 import { toMappingRows } from './mappingRows';
 import { isPendingInbox } from './resourcePaths';
 import { useResourceReview } from './useResourceReview';
@@ -48,12 +50,15 @@ export function useResourceBrowser({
   order = inboxFirstResourceOrder,
   pageSize = RESOURCE_PICKER_PAGE_SIZE,
 }: UseResourceBrowserOptions) {
+  const { t } = useTranslation();
+  const feedback = useOptionalFeedback();
   const review = useResourceReview();
   const [picked, setPicked] = useState<string[]>([...initialSelected]);
   const [query, setQueryState] = useState('');
   const [page, setPage] = useState(1);
   const [view, setView] = useState<ResourceBrowserView>('thumbnails');
-  const [error, setError] = useState<TranslationKey | null>(null);
+  const [loadError, setLoadError] = useState<TranslationKey | null>(null);
+  const [actionError, setActionError] = useState<TranslationKey | null>(null);
   const [ignoring, setIgnoring] = useState(false);
   const session = useRef(0);
 
@@ -62,7 +67,8 @@ export function useResourceBrowser({
     if (!active) return;
     setPicked([...initialSelected]);
     setQueryState('');
-    setError(null);
+    setLoadError(null);
+    setActionError(null);
     setPage(1);
     setIgnoring(false);
     void review.load({ reconcile: true, clear: true })
@@ -73,14 +79,28 @@ export function useResourceBrowser({
           return row !== undefined && !(row.state === 'pending' && !row.present);
         }));
       })
-      .catch(() => {
-        if (session.current === current) setError('resourceLoadFailed');
+      .catch((problem) => {
+        if (session.current === current && !isAbortError(problem)) setLoadError('resourceLoadFailed');
       });
-    return () => review.cancel();
+    return () => {
+      session.current += 1;
+      review.cancel();
+    };
     // The initial selection is intentionally captured only when a session opens.
     // Parent rerenders must not discard in-progress browser state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
+
+  const retryLoad = useCallback(async () => {
+    if (!active) return;
+    const current = session.current;
+    setLoadError(null);
+    try {
+      await review.load({ reconcile: true, clear: true });
+    } catch (problem) {
+      if (session.current === current && !isAbortError(problem)) setLoadError('resourceLoadFailed');
+    }
+  }, [active, review.load]);
 
   const items = useMemo<ResourceBrowserItem[]>(() => toMappingRows(review.snapshot?.rows ?? []).flatMap((row) =>
     row.entry ? [{ entry: row.entry, review: row.review }] : []), [review.snapshot]);
@@ -122,27 +142,39 @@ export function useResourceBrowser({
     if (!canIgnore || !ignoredPath) return;
     const current = session.current;
     setIgnoring(true);
-    setError(null);
+    setActionError(null);
     try {
       await api.ignoreResource({ ifMatch: review.revision, virtualPaths: [ignoredPath] });
-      if (session.current !== current) return;
-      await review.load();
-      if (session.current !== current) return;
-      setPicked([]);
     } catch (problem) {
       if (session.current === current) {
-        setError(problem instanceof ApiError && problem.httpStatus === 409 ? 'resourceIgnoreConflict' : 'resourceIgnoreFailed');
+        setActionError(problem instanceof ApiError && problem.httpStatus === 409 ? 'resourceIgnoreConflict' : 'resourceIgnoreFailed');
+      } else {
+        feedback?.showError(problem, t('resourceIgnoreFailed'), { action: t('resourceIgnore'), resource: ignoredPath });
       }
+      if (session.current === current) setIgnoring(false);
+      return;
+    }
+    feedback?.notify(t('resourceIgnoreDone', { count: 1 }), 'succeeded', { action: t('resourceIgnore'), resource: ignoredPath });
+    if (session.current !== current) return;
+    setPicked([]);
+    try {
+      await review.load();
+    } catch (problem) {
+      if (session.current === current && !isAbortError(problem)) setLoadError('resourceLoadFailed');
     } finally {
       if (session.current === current) setIgnoring(false);
     }
-  }, [canIgnore, ignoredPath, review]);
+  }, [canIgnore, feedback, ignoredPath, review.load, review.revision, t]);
 
   return {
-    picked, query, setQuery, page: currentPage, setPage, view, setView, error, ignoring,
+    picked, query, setQuery, page: currentPage, setPage, view, setView, loadError, actionError, retryLoad, ignoring,
     items, visible, paged, pageCount, pageFrom, pageTo, toggle, canIgnore, ignore,
-    loading: review.snapshot === null,
+    loading: review.loading,
   };
+}
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
 }
 
 export type ResourceBrowserModel = ReturnType<typeof useResourceBrowser>;

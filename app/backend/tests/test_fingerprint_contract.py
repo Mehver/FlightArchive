@@ -234,3 +234,29 @@ def test_fingerprints_cover_every_direct_flight_object_field(tmp_path):
         fingerprint = _fingerprint(client, [front, electronic], ("crc32",))
         assert fingerprint.status_code == 202
         assert _await_task(client, fingerprint.json()["task"]["id"])["state"] == "succeeded"
+
+
+def test_fingerprint_post_currently_returns_a_queued_task_record(tmp_path):
+    """Characterize the current POST DTO before the task-store work."""
+    application = app(tmp_path)
+    with TestClient(application) as client:
+        client.post("/api/resources/reconcile")
+        path = _map_object(client, "inbox/ticket.png")
+        _flight(client, paperBoardingPassFrontResourcePath=path)
+
+        response = _fingerprint(client, [path], ("md5", "sha256"))
+
+        assert response.status_code == 202
+        task = response.json()["task"]
+        assert set(task) == {
+            "id", "kind", "state", "createdAt", "startedAt", "finishedAt",
+            "total", "completed", "succeeded", "failed", "items",
+        }
+        assert task["kind"] == "fingerprints"
+        assert task["state"] == "queued"
+        assert task["startedAt"] is None and task["finishedAt"] is None
+        assert (task["total"], task["completed"], task["succeeded"], task["failed"]) == (2, 0, 0, 0)
+        assert task["items"] == [
+            {"virtualPath": path, "algorithm": "md5", "state": "queued", "code": None, "message": None},
+            {"virtualPath": path, "algorithm": "sha256", "state": "queued", "code": None, "message": None},
+        ]

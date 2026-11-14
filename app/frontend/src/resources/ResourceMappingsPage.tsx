@@ -29,6 +29,7 @@ import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { useAppState } from '../state/AppState';
+import { useTaskStore } from '../state/TaskStore';
 import { formatBytes } from '../utils/format';
 import {
   toMappingRows,
@@ -95,6 +96,7 @@ export function sizeOf(row: MappingRow): number | null {
 export function ResourceMappingsPage() {
   const { t } = useTranslation();
   const { notify, showError } = useAppState();
+  const { upsertCreatedTask } = useTaskStore();
   const review = useResourceReview();
   const [filter, setFilter] = useState<MappingRowFilter | 'rebuild'>('all');
   const [search, setSearch] = useState('');
@@ -110,7 +112,6 @@ export function ResourceMappingsPage() {
   const [fingerprintOpen, setFingerprintOpen] = useState(false);
   const [fingerprintPaths, setFingerprintPaths] = useState<string[]>([]);
   const [fingerprintBusy, setFingerprintBusy] = useState(false);
-  const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [releasePaths, setReleasePaths] = useState<string[] | null>(null);
   const [releaseBusy, setReleaseBusy] = useState(false);
   const releaseInFlight = useRef(false);
@@ -230,7 +231,6 @@ export function ResourceMappingsPage() {
     setManualTargetPath(null);
     setFingerprintOpen(false);
     setFingerprintPaths([]);
-    setFingerprintError(null);
     setReleasePaths(null);
   };
 
@@ -269,7 +269,7 @@ export function ResourceMappingsPage() {
     setAutoRematchBusy(true);
     try {
       const result = await api.rematchResources({ ifMatch: review.revision, mode: 'auto', candidateInboxVirtualPaths, targetVirtualPaths, algorithms });
-      notify(t('batchRematchResult', { applied: result.applied, ambiguous: result.ambiguous.length, unmatched: result.unmatched.length }), result.ambiguous.length || result.unmatched.length ? 'warning' : 'success', { action: t('batchRematchAction'), form: t('resourceMappings') });
+      notify(t('batchRematchResult', { applied: result.applied, ambiguous: result.ambiguous.length, unmatched: result.unmatched.length }), result.ambiguous.length || result.unmatched.length ? 'warning' : 'succeeded', { action: t('batchRematchAction'), form: t('resourceMappings') });
       setAutoRematchScope(null);
       await refreshMappingView();
     } catch (error) {
@@ -290,7 +290,7 @@ export function ResourceMappingsPage() {
         mode: 'explicit',
         matches: [{ targetVirtualPath, candidateInboxVirtualPath }],
       });
-      notify(t('manualRematchDone'), 'success', context);
+      notify(t('manualRematchDone'), 'succeeded', context);
       setManualTargetPath(null);
       await refreshMappingView(context);
     } catch (error) {
@@ -304,19 +304,27 @@ export function ResourceMappingsPage() {
   const ignore = async (paths: string[]) => {
     if (!paths.length) return;
     setIgnoreBusy(true);
+    const context = { action: t('resourceIgnore'), resource: paths.join(', '), form: t('resourceMappings') };
     try {
-      await api.ignoreResource({ ifMatch: review.revision, virtualPaths: paths });
-      setSelectedPaths([]);
-      await refreshMappingView();
+      const result = await api.ignoreResource({ ifMatch: review.revision, virtualPaths: paths });
+      notify(t('resourceIgnoreDone', { count: result.count }), 'succeeded', context);
     } catch (error) {
-      const context = { action: t('resourceIgnore'), resource: paths.join(', '), form: t('resourceMappings') };
       if (!(await handleStaleMapping(error, context))) showError(error, t('resourceIgnoreFailed'), context);
-    } finally { setIgnoreBusy(false); }
+      setIgnoreBusy(false);
+      return;
+    }
+    setSelectedPaths([]);
+    try {
+      await review.load({ clear: true });
+    } catch {
+      clearReviewedState();
+    } finally {
+      setIgnoreBusy(false);
+    }
   };
 
   const openFingerprints = (virtualPaths: string[]) => {
     setFingerprintPaths(virtualPaths);
-    setFingerprintError(null);
     setFingerprintOpen(true);
   };
 
@@ -326,7 +334,7 @@ export function ResourceMappingsPage() {
     setReleaseBusy(true);
     try {
       await api.releaseResources({ ifMatch: review.revision, virtualPaths: releasePaths });
-      notify(t('mappingReleaseDone', { count: releasePaths.length }), 'success', { action: t('mappingReleaseAction'), form: t('resourceMappings') });
+      notify(t('mappingReleaseDone', { count: releasePaths.length }), 'succeeded', { action: t('mappingReleaseAction'), form: t('resourceMappings') });
       setReleasePaths(null);
       await refreshMappingView();
     } catch (error) {
@@ -346,7 +354,7 @@ export function ResourceMappingsPage() {
     setUnignoreBusy(true);
     try {
       const result = await api.unignoreResources({ ifMatch: review.revision, virtualPaths: paths });
-      notify(t('mappingUnignoreDone', { count: result.count }), 'success', { action: t('mappingUnignoreAction', { count: paths.length }), form: t('resourceMappings') });
+      notify(t('mappingUnignoreDone', { count: result.count }), 'succeeded', { action: t('mappingUnignoreAction', { count: paths.length }), form: t('resourceMappings') });
       setSelectedPaths([]);
       await refreshMappingView();
     } catch (error) {
@@ -371,7 +379,6 @@ export function ResourceMappingsPage() {
 
   const runFingerprints = async (virtualPaths: string[], algorithms: HashAlgorithm[], forceOverwrite: boolean) => {
     setFingerprintBusy(true);
-    setFingerprintError(null);
     try {
       // Enqueue groups matching each target's supported algorithms. The backend
       // caps each request, so a large batch can create several FIFO tasks.
@@ -383,27 +390,18 @@ export function ResourceMappingsPage() {
         const feasible = algorithms.filter((algorithm) => supported.includes(algorithm) && (forceOverwrite || !target?.stored.includes(algorithm)));
         if (feasible.length) groups.set(feasible.join(','), [...(groups.get(feasible.join(',')) ?? []), path]);
       }
-      const queued = [];
       for (const [key, paths] of groups) for (const chunk of chunkVirtualPaths(paths)) {
         const response = await api.calculateResourceFingerprints({
           ifMatch: review.revision,
           virtualPaths: chunk,
           algorithms: key.split(',') as HashAlgorithm[],
         });
-        queued.push(response.task);
+        upsertCreatedTask(response.task);
       }
       setFingerprintOpen(false);
-      notify(t('fingerprintsQueued', { id: queued[0].id, count: queued.reduce((total, task) => total + task.total, 0) }), 'success', { action: t('fingerprintCalculate'), resource: virtualPaths.join(', '), form: t('resourceMappings') });
     } catch (error) {
       const context = { action: t('fingerprintCalculate'), resource: virtualPaths.join(', '), form: t('resourceMappings') };
-      if (!(await handleStaleMapping(error, context))) {
-        const detail =
-          error instanceof ApiError && error.httpStatus > 0
-            ? t('apiRequestFailed', { status: error.httpStatus })
-            : null;
-        setFingerprintError(detail ? `${t('fingerprintsFailed')} — ${detail}` : t('fingerprintsFailed'));
-        showError(error, t('fingerprintsFailed'), context);
-      }
+      showError(error, t('fingerprintsFailed'), context);
     } finally {
       setFingerprintBusy(false);
     }
@@ -663,11 +661,9 @@ export function ResourceMappingsPage() {
         open={fingerprintOpen}
         targets={fingerprintDialogTargets}
         busy={fingerprintBusy}
-        error={fingerprintError}
         onCalculate={(virtualPaths, algorithms, forceOverwrite) => void runFingerprints(virtualPaths, algorithms, forceOverwrite)}
         onClose={() => {
           setFingerprintOpen(false);
-          setFingerprintError(null);
         }}
       />
       <ConfirmDialog

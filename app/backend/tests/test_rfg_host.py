@@ -88,7 +88,7 @@ def test_host_owns_business_routes_and_rfg_is_the_final_fallback(tmp_path):
 
 def test_task_history_http_cursor_uses_existing_log_days(tmp_path):
     application, data = app(tmp_path)
-    log_dir = data / "flightarchive" / "log" / "task"
+    log_dir = data / "flightarchive" / "log" / "tasks"
     for day in ("2026-09-20", "2026-09-22", "2026-09-23", "2026-09-24"):
         record = {
             "schemaVersion": 1, "taskId": f"task-{day}", "kind": "fingerprints",

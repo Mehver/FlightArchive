@@ -11,11 +11,12 @@ import {
   type ReactNode,
 } from 'react';
 import { Alert, Snackbar } from '@mui/material';
+import type { TaskRecord, TaskState } from '../api/types';
 import { ApiError } from '../api/client';
 import { useTranslation } from '../i18n';
 
-export type FeedbackSeverity = 'success' | 'info' | 'warning' | 'error';
-export type FeedbackFinalState = 'succeeded' | 'failed';
+export type NotificationState = 'succeeded' | 'failed' | 'warning' | 'info';
+export type SnackbarSeverity = 'success' | 'error' | 'warning' | 'info';
 
 export interface FeedbackContext {
   /** Short user-facing operation, for example “Save flight”. */
@@ -26,74 +27,128 @@ export interface FeedbackContext {
   form?: string;
 }
 
-export interface FeedbackRecord {
+export interface NotificationRecord {
   /** Timestamp-prefixed session id, suitable for future log correlation. */
   id: string;
   createdAt: string;
+  state: NotificationState;
   message: string;
-  severity: FeedbackSeverity;
-  finalState: FeedbackFinalState;
   context?: FeedbackContext;
   code?: string;
+  source: 'session';
 }
 
-export interface FeedbackInput {
+/** Compatibility name used by the existing timeline while it is migrated. */
+export type FeedbackRecord = NotificationRecord;
+
+export type FeedbackEvent =
+  | {
+      kind: 'notification';
+      state: NotificationState;
+      message: string;
+      context?: FeedbackContext;
+      code?: string;
+    }
+  | {
+      kind: 'task-transition';
+      task: TaskRecord;
+      from: TaskState | null;
+      to: TaskState;
+      message: string;
+    };
+
+export interface FeedbackValue {
+  records: readonly NotificationRecord[];
+  unread: boolean;
+  emit: (event: FeedbackEvent) => void;
+  notify: (message: string, state?: NotificationState, context?: FeedbackContext) => void;
+  showError: (error: unknown, fallback?: string, context?: FeedbackContext) => void;
+  markRead: () => void;
+}
+
+interface SnackbarItem {
+  id: string;
   message: string;
-  severity?: FeedbackSeverity;
-  context?: FeedbackContext;
-  code?: string;
-}
-
-interface FeedbackValue {
-  records: readonly FeedbackRecord[];
-  feedback: (input: FeedbackInput) => FeedbackRecord;
-  notify: (message: string, severity?: FeedbackSeverity, context?: FeedbackContext) => FeedbackRecord;
-  showError: (error: unknown, fallback?: string, context?: FeedbackContext) => FeedbackRecord;
+  severity: SnackbarSeverity;
 }
 
 const FeedbackContextValue = createContext<FeedbackValue | null>(null);
 const MAX_RECORDS = 200;
 
-/** Owns the single session activity stream and the single transient toast host. */
+export function notificationSeverity(state: NotificationState): SnackbarSeverity {
+  switch (state) {
+    case 'succeeded': return 'success';
+    case 'failed': return 'error';
+    case 'warning': return 'warning';
+    case 'info': return 'info';
+  }
+}
+
+function taskTransitionSeverity(state: TaskState): SnackbarSeverity {
+  if (state === 'failed') return 'error';
+  if (state === 'succeeded') return 'success';
+  return 'info';
+}
+
+/** Owns the single session activity stream and the single FIFO Snackbar host. */
 export function FeedbackProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
-  const [records, setRecords] = useState<FeedbackRecord[]>([]);
-  const [toast, setToast] = useState<FeedbackRecord | null>(null);
+  const [records, setRecords] = useState<NotificationRecord[]>([]);
+  const [snackbarQueue, setSnackbarQueue] = useState<SnackbarItem[]>([]);
+  const [unread, setUnread] = useState(false);
   const sequence = useRef(0);
 
-  const feedback = useCallback((input: FeedbackInput) => {
+  const nextIdentity = useCallback(() => {
     const createdAt = new Date().toISOString();
     sequence.current += 1;
-    const severity = input.severity ?? 'success';
-    const record: FeedbackRecord = {
-      id: `${createdAt}-${sequence.current.toString().padStart(4, '0')}`,
-      createdAt,
-      message: input.message,
-      severity,
-      finalState: severity === 'error' ? 'failed' : 'succeeded',
-      context: input.context,
-      code: input.code,
-    };
-    setRecords((current) => [record, ...current].slice(0, MAX_RECORDS));
-    setToast(record);
-    return record;
+    return { createdAt, id: `${createdAt}-${sequence.current.toString().padStart(4, '0')}` };
   }, []);
 
+  const emit = useCallback((event: FeedbackEvent) => {
+    const identity = nextIdentity();
+    if (event.kind === 'notification') {
+      const record: NotificationRecord = {
+        ...identity,
+        state: event.state,
+        message: event.message,
+        context: event.context,
+        code: event.code,
+        source: 'session',
+      };
+      setRecords((current) => [record, ...current].slice(0, MAX_RECORDS));
+      setSnackbarQueue((current) => [...current, {
+        id: identity.id,
+        message: event.message,
+        severity: notificationSeverity(event.state),
+      }]);
+    } else {
+      setSnackbarQueue((current) => [...current, {
+        id: identity.id,
+        message: event.message,
+        severity: taskTransitionSeverity(event.to),
+      }]);
+    }
+    setUnread(true);
+  }, [nextIdentity]);
+
   const notify = useCallback(
-    (message: string, severity: FeedbackSeverity = 'success', context?: FeedbackContext) =>
-      feedback({ message, severity, context }),
-    [feedback],
+    (message: string, state: NotificationState = 'succeeded', context?: FeedbackContext) => {
+      emit({ kind: 'notification', message, state, context });
+    },
+    [emit],
   );
 
   const showError = useCallback((error: unknown, fallback?: string, context?: FeedbackContext) => {
     const localizedFallback = fallback ?? t('operationFailed');
     if (error instanceof ApiError && error.code === 'resource-committed-refresh-failed') {
-      return feedback({
+      emit({
+        kind: 'notification',
         message: t('resourceCommittedRefreshFailed'),
-        severity: 'error',
+        state: 'failed',
         context,
         code: error.code,
       });
+      return;
     }
     if (error instanceof ApiError) {
       const message = error.code === 'network'
@@ -102,12 +157,20 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
           ? `${localizedFallback} (${t('apiRequestFailed', { status: error.httpStatus })})`
           : localizedFallback;
       const detail = Array.isArray(error.details) ? t('apiDetails', { count: error.details.length }) : '';
-      return feedback({ message: `${message}${detail}`, severity: 'error', context, code: error.code });
+      emit({ kind: 'notification', message: `${message}${detail}`, state: 'failed', context, code: error.code });
+      return;
     }
-    return feedback({ message: localizedFallback, severity: 'error', context });
-  }, [feedback, t]);
+    emit({ kind: 'notification', message: localizedFallback, state: 'failed', context });
+  }, [emit, t]);
 
-  const value = useMemo<FeedbackValue>(() => ({ records, feedback, notify, showError }), [records, feedback, notify, showError]);
+  const markRead = useCallback(() => setUnread(false), []);
+  const dismissCurrent = useCallback(() => setSnackbarQueue((current) => current.slice(1)), []);
+  const toast = snackbarQueue[0] ?? null;
+  const value = useMemo<FeedbackValue>(
+    () => ({ records, unread, emit, notify, showError, markRead }),
+    [records, unread, emit, notify, showError, markRead],
+  );
+
   return (
     <FeedbackContextValue.Provider value={value}>
       {children}
@@ -115,11 +178,11 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
         key={toast?.id ?? 'empty'}
         open={toast !== null}
         autoHideDuration={toast?.severity === 'error' ? 8000 : 4000}
-        onClose={() => setToast((current) => current?.id === toast?.id ? null : current)}
+        onClose={(_event, reason) => { if (reason !== 'clickaway') dismissCurrent(); }}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
       >
         {toast ? (
-          <Alert key={toast.id} variant="filled" severity={toast.severity} onClose={() => setToast((current) => current?.id === toast.id ? null : current)}>
+          <Alert key={toast.id} variant="filled" severity={toast.severity} onClose={dismissCurrent}>
             {toast.message}
           </Alert>
         ) : undefined}
@@ -132,4 +195,9 @@ export function useFeedback(): FeedbackValue {
   const value = useContext(FeedbackContextValue);
   if (!value) throw new Error('useFeedback must be used inside FeedbackProvider');
   return value;
+}
+
+/** Optional access for reusable leaf widgets that can also render standalone in tests/previews. */
+export function useOptionalFeedback(): FeedbackValue | null {
+  return useContext(FeedbackContextValue);
 }

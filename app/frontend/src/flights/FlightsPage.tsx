@@ -10,7 +10,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   Box,
+  Button,
   MenuItem,
   TextField,
   ToggleButton,
@@ -30,31 +32,27 @@ import { FlightListView } from './FlightListView';
 import { FlightGridView } from './FlightGridView';
 import { useFlightViewMode, type FlightViewMode } from './flightViewPreference';
 import { useTranslation } from '../i18n';
+import { useAsyncResource } from '../state/useAsyncResource';
 
 export function FlightsPage() {
   const { t } = useTranslation();
   const { catalogs } = useAppState();
-  const [flights, setFlights] = useState<FlightRecord[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [airline, setAirline] = useState('');
   const [viewMode, setViewMode] = useFlightViewMode();
   const [detail, setDetail] = useState<FlightRecord | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const data = await api.listFlights({ q: query, airline });
-      setFlights(data.flights);
-      setLoadError(null);
-    } catch {
-      setLoadError(t('failedToLoadFlights'));
-    }
-  }, [query, airline, t]);
+  const load = useCallback(
+    async (signal: AbortSignal) => (await api.listFlights({ q: query, airline }, signal)).flights,
+    [query, airline],
+  );
+  const flightsResource = useAsyncResource(load, { immediate: false, keepDataOnRefresh: true });
+  const flights = flightsResource.data;
 
   useEffect(() => {
-    const handle = window.setTimeout(() => void load(), 250);
+    const handle = window.setTimeout(() => void flightsResource.run(), 250);
     return () => window.clearTimeout(handle);
-  }, [load]);
+  }, [flightsResource.run]);
 
   const airlineNames = useMemo(() => new Map((catalogs?.airlines ?? []).map((item) => [item.code, displayName(item.nameZh, item.nameEn, t('notAvailable'))])), [catalogs, t]);
   const airlines = useMemo(() => new Map((catalogs?.airlines ?? []).map((item) => [item.code, item])), [catalogs]);
@@ -104,7 +102,10 @@ export function FlightsPage() {
           size="small"
           label={t('search')}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            flightsResource.cancel();
+            setQuery(e.target.value);
+          }}
           sx={{ minWidth: 220, flex: '1 1 220px' }}
           slotProps={{ htmlInput: { 'aria-label': t('searchFlights') } }}
         />
@@ -113,7 +114,10 @@ export function FlightsPage() {
           select
           label={t('airline')}
           value={airline}
-          onChange={(e) => setAirline(e.target.value)}
+          onChange={(e) => {
+            flightsResource.cancel();
+            setAirline(e.target.value);
+          }}
           sx={{ minWidth: 180 }}
         >
           <MenuItem value="">{t('allAirlines')}</MenuItem>
@@ -125,8 +129,22 @@ export function FlightsPage() {
         </TextField>
       </Box>
 
-      {loadError ? (
-        <ErrorState message={loadError} onRetry={() => void load()} />
+      {flightsResource.error && flights !== null ? (
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          action={(
+            <Button color="inherit" size="small" onClick={() => void flightsResource.retry()}>
+              {t('retry')}
+            </Button>
+          )}
+        >
+          {t('failedToLoadFlights')}
+        </Alert>
+      ) : null}
+
+      {flightsResource.error && flights === null ? (
+        <ErrorState message={t('failedToLoadFlights')} onRetry={() => void flightsResource.retry()} />
       ) : flights === null ? (
         <LoadingState label={t('loadingFlights')} />
       ) : flights.length === 0 ? (

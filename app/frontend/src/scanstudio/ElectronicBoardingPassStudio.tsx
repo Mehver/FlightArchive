@@ -229,7 +229,7 @@ export function ElectronicBoardingPassStudio({ open, flight, onSaved, onClose }:
         },
         boardingPassColor: boardingPassColor ?? null,
       });
-      notify(t('studioSaved'), 'success', { action: t('studioSave'), form: t('electronicBoardingPass') });
+      notify(t('studioSaved'), 'succeeded', { action: t('studioSave'), form: t('electronicBoardingPass') });
       onSaved(result.flight);
       onClose();
     } catch (error) {

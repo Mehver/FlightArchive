@@ -33,6 +33,7 @@ import sqlite3
 import threading
 import time
 import warnings
+import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from math import cos, isfinite, pi, sin
@@ -54,6 +55,9 @@ DEFAULT_MAX_SOURCE_BYTES = 256 * 1024 * 1024
 # A 100-million-pixel image can expand to hundreds of MiB, so this remains a
 # deliberately bounded safety limit even when its compressed PNG is accepted.
 DEFAULT_MAX_SOURCE_PIXELS = 100_000_000
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_MAX_PNG_CHUNKS = 16384
+_MAX_PNG_EXIF_BYTES = 1024 * 1024
 
 
 class ThumbnailError(Exception):
@@ -124,11 +128,88 @@ def thumbnail_profile_id(*, max_dimension: int, quality: int, max_source_bytes: 
             "maxSourceBytes": max_source_bytes,
             "maxSourcePixels": max_source_pixels,
             "quality": quality,
+            "rendererRevision": 2,
         },
         sort_keys=True,
         separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _png_exif_orientation(source: bytes) -> int | None:
+    """Return a valid PNG eXIf orientation without inspecting image payloads.
+
+    PNG permits eXIf chunks after IDAT, which Pillow does not consistently
+    expose through ``Image.getexif``.  Walk only the actual chunk chain so an
+    eXIf-looking byte sequence inside compressed pixels cannot affect output.
+    """
+    if not source.startswith(_PNG_SIGNATURE):
+        return None
+    position = len(_PNG_SIGNATURE)
+    orientation: int | None = None
+    try:
+        for _ in range(_MAX_PNG_CHUNKS):
+            if len(source) - position < 12:
+                return None
+            length = int.from_bytes(source[position:position + 4], "big")
+            chunk_type = source[position + 4:position + 8]
+            data_start = position + 8
+            data_end = data_start + length
+            crc_end = data_end + 4
+            if data_end < data_start or crc_end > len(source):
+                return None
+            if chunk_type == b"eXIf":
+                # Only eXIf needs its data or CRC.  Skipping IDAT (which may be
+                # hundreds of MiB) by offset avoids a duplicate image-sized copy
+                # and deliberately never scans compressed pixel bytes.
+                try:
+                    if length <= _MAX_PNG_EXIF_BYTES:
+                        data = source[data_start:data_end]
+                        expected_crc = int.from_bytes(source[data_end:crc_end], "big")
+                        actual_crc = zlib.crc32(data, zlib.crc32(chunk_type)) & 0xffffffff
+                        if actual_crc == expected_crc:
+                            exif = Image.Exif()
+                            exif.load(data)
+                            value = exif.get(274)
+                            if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 8:
+                                orientation = value
+                except Exception:
+                    # One malformed optional eXIf chunk must not discard a
+                    # valid orientation found in an earlier chunk.
+                    pass
+            if chunk_type == b"IEND":
+                return orientation if length == 0 else None
+            position = crc_end
+    except Exception:
+        # Metadata is optional; no malformed PNG metadata may affect decoding.
+        return None
+    return None
+
+
+def _apply_source_orientation(image: Image.Image, source: bytes) -> Image.Image:
+    """Orient decoded source pixels using PNG eXIf or Pillow's normal EXIF path."""
+    if image.format == "PNG":
+        orientation = _png_exif_orientation(source)
+        if orientation is None or orientation == 1:
+            return image
+        operations = {
+            2: Image.Transpose.FLIP_LEFT_RIGHT,
+            3: Image.Transpose.ROTATE_180,
+            4: Image.Transpose.FLIP_TOP_BOTTOM,
+            5: Image.Transpose.TRANSPOSE,
+            6: Image.Transpose.ROTATE_270,
+            7: Image.Transpose.TRANSVERSE,
+            8: Image.Transpose.ROTATE_90,
+        }
+        try:
+            return image.transpose(operations[orientation])
+        except (OSError, ValueError):
+            return image
+    try:
+        return ImageOps.exif_transpose(image)
+    except Exception:
+        # Malformed non-PNG EXIF must not reject an otherwise decodable image.
+        return image
 
 
 def render_webp(source: bytes, *, max_dimension: int = DEFAULT_MAX_DIMENSION, quality: int = DEFAULT_QUALITY,
@@ -168,11 +249,7 @@ def render_webp(source: bytes, *, max_dimension: int = DEFAULT_MAX_DIMENSION, qu
         raise UnsupportedImageError("image exceeds the decoder pixel safety limit") from problem
     except (OSError, ValueError) as problem:
         raise UnsupportedImageError("image data could not be decoded") from problem
-    try:
-        image = ImageOps.exif_transpose(image)
-    except Exception:
-        # Malformed EXIF must not reject an otherwise decodable image.
-        pass
+    image = _apply_source_orientation(image, source)
     has_alpha = "A" in image.getbands() or (image.mode == "P" and "transparency" in image.info)
     target_mode = "RGBA" if has_alpha else "RGB"
     try:
@@ -227,12 +304,7 @@ def render_rectangular_crop_webp(source: bytes, geometry: tuple[float, float, fl
         if width <= 0 or height <= 0 or width * height > max_source_pixels:
             raise UnsupportedImageError("image exceeds the decoder pixel safety limit")
         image.load()
-        try:
-            image = ImageOps.exif_transpose(image)
-        except Exception:
-            # Match ordinary thumbnail behavior: broken EXIF is not a reason
-            # to reject otherwise usable pixels (and browser decoders ignore it).
-            pass
+        image = _apply_source_orientation(image, source)
     except Image.DecompressionBombError as problem:
         raise UnsupportedImageError("image exceeds the decoder pixel safety limit") from problem
     except (UnidentifiedImageError, OSError, ValueError) as problem:

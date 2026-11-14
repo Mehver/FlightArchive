@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 /**
- * Read-only, log-day-paginated task history. It is mounted only while the
- * feedback drawer is open. Active tasks drive a chained latest-page poll;
- * terminal-only history does not poll.
+ * Read-only presentation of the globally owned, log-day-paginated task store.
+ * The page may unmount with the drawer without affecting hydration or polling.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -17,7 +16,6 @@ import {
   Divider,
   IconButton,
   LinearProgress,
-  Paper,
   Typography,
 } from '@mui/material';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -27,13 +25,12 @@ import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import HighlightOffIcon from '@mui/icons-material/HighlightOff';
 import ScheduleIcon from '@mui/icons-material/Schedule';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import { api } from '../api/client';
-import type { TaskDay, TaskItemRecord, TaskRecord, TaskState } from '../api/types';
+import type { TaskItemRecord, TaskRecord, TaskState } from '../api/types';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { useTranslation } from '../i18n';
 import { ALGORITHM_LABEL, RESULT_CODE_KEY } from '../resources/FingerprintDialog';
-import { useFeedback, type FeedbackRecord } from '../feedback/FeedbackCenter';
+import { notificationSeverity, useFeedback, type FeedbackRecord } from '../feedback/FeedbackCenter';
 import {
   countTasksByState,
   isTaskActive,
@@ -41,11 +38,13 @@ import {
   taskProgress,
   taskStateColor,
   taskStateKey,
+  taskResultKey,
   type TaskStateColor,
 } from './taskDisplay';
+import { RecordCard } from './RecordCard';
+import { buildTimeline } from './timeline';
+import { useTaskStore } from '../state/TaskStore';
 
-const ACTIVE_POLL_MS = 1000;
-const PAGE_SIZE_DAYS = 3;
 const MONO = { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } as const;
 const CHIP_COMPACT = { height: 20, fontSize: '0.65rem' } as const;
 /** Status-colored card edge, keyed by the same color scale as the chips. */
@@ -61,25 +60,11 @@ function formatTimestamp(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
 }
 
-function formatLogDay(day: string): string {
-  const date = new Date(`${day}T12:00:00Z`);
+function formatLocalDate(day: string): string {
+  const date = new Date(`${day}T12:00:00`);
   return Number.isNaN(date.getTime())
     ? day
-    : new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeZone: 'UTC' }).format(date);
-}
-
-/** Merge pages defensively by log date and task id. New records win so a poll
- * can replace a running snapshot with its terminal state. */
-function mergeDays(current: readonly TaskDay[], incoming: readonly TaskDay[]): TaskDay[] {
-  const byDate = new Map<string, Map<string, TaskRecord>>();
-  for (const day of [...current, ...incoming]) {
-    const tasks = byDate.get(day.date) ?? new Map<string, TaskRecord>();
-    for (const task of day.tasks) tasks.set(task.id, task);
-    byDate.set(day.date, tasks);
-  }
-  return [...byDate.entries()]
-    .sort(([left], [right]) => right.localeCompare(left))
-    .map(([date, tasks]) => ({ date, tasks: sortTasksNewestFirst([...tasks.values()]) }));
+    : new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(date);
 }
 
 function ItemStateIcon({ state }: { state: TaskState }) {
@@ -132,18 +117,26 @@ function TaskCard({ task }: { task: TaskRecord }) {
   // list compact; active tasks start expanded so live progress is visible.
   const [expanded, setExpanded] = useState(active);
   return (
-    <Paper
-      variant="outlined"
-      sx={{ p: { xs: 1.25, sm: 1.5 }, borderLeft: 4, borderLeftColor: STATE_BORDER[color] }}
-    >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-        <Chip size="small" color={color} variant="outlined" label={t(taskStateKey(task.state))} />
-        <Typography variant="body2" sx={{ fontWeight: 650 }}>
-          {t('taskKindFingerprints')}
-        </Typography>
-        <Typography variant="caption" color="text.disabled" sx={{ ...MONO, flex: '1 1 auto', minWidth: 0 }} noWrap title={task.id}>
-          {task.id}
-        </Typography>
+    <RecordCard
+      testId="task-record"
+      borderColor={STATE_BORDER[color]}
+      icon={<ItemStateIcon state={task.state} />}
+      chip={<Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+        <Chip size="small" variant="outlined" label={t('timelineSourceTask')} />
+        {active ? <Chip size="small" color="info" label={t('taskActive')} /> : null}
+        <Chip size="small" color={color} variant="outlined" label={t(taskResultKey(task))} />
+      </Box>}
+      title={
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Typography variant="body2" sx={{ fontWeight: 650 }}>
+            {t('taskKindFingerprints')}
+          </Typography>
+          <Typography variant="caption" color="text.disabled" sx={{ ...MONO, display: 'block', minWidth: 0 }} noWrap title={task.id}>
+            {task.id}
+          </Typography>
+        </Box>
+      }
+      action={
         <Button
           size="small"
           onClick={() => setExpanded((value) => !value)}
@@ -153,12 +146,12 @@ function TaskCard({ task }: { task: TaskRecord }) {
               sx={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 150ms' }}
             />
           }
-          sx={{ flexShrink: 0, ml: 'auto' }}
+          sx={{ flexShrink: 0 }}
         >
           {t('taskItems', { count: task.items.length })}
         </Button>
-      </Box>
-      <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', mt: 0.5 }}>
+      }
+      metadata={<Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
         <Typography variant="caption" color="text.secondary" component="time" dateTime={task.createdAt}>
           {t('taskCreated', { time: formatTimestamp(task.createdAt) })}
         </Typography>
@@ -175,7 +168,8 @@ function TaskCard({ task }: { task: TaskRecord }) {
         <Typography variant="caption" color={task.failed > 0 ? 'error' : 'text.secondary'}>
           {t('taskResults', { succeeded: task.succeeded, failed: task.failed })}
         </Typography>
-      </Box>
+      </Box>}
+    >
       {active ? (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: 1 }}>
           <LinearProgress
@@ -198,37 +192,41 @@ function TaskCard({ task }: { task: TaskRecord }) {
           ))}
         </Box>
       </Collapse>
-    </Paper>
+    </RecordCard>
   );
 }
 
 function ActivityCard({ record }: { record: FeedbackRecord }) {
   const { t } = useTranslation();
-  const failed = record.finalState === 'failed';
+  const severity = notificationSeverity(record.state);
   const context = [record.context?.action, record.context?.resource, record.context?.form].filter(Boolean);
   return (
-    <Paper
-      variant="outlined"
-      data-testid="activity-record"
-      sx={{ p: { xs: 1.25, sm: 1.5 }, borderLeft: 4, borderLeftColor: failed ? 'error.main' : 'success.main' }}
-    >
-      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
-        {failed
+    <RecordCard
+      testId="activity-record"
+      borderColor={`${severity}.main`}
+      icon={record.state === 'failed'
           ? <HighlightOffIcon color="error" sx={{ fontSize: 20, mt: '1px' }} aria-hidden />
-          : record.severity === 'warning' || record.severity === 'info'
-            ? <InfoOutlinedIcon color={record.severity} sx={{ fontSize: 20, mt: '1px' }} aria-hidden />
+          : record.state === 'warning' || record.state === 'info'
+            ? <InfoOutlinedIcon color={severity} sx={{ fontSize: 20, mt: '1px' }} aria-hidden />
             : <CheckCircleIcon color="success" sx={{ fontSize: 20, mt: '1px' }} aria-hidden />}
-        <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-            <Chip
-              size="small"
-              color={failed ? 'error' : record.severity === 'warning' ? 'warning' : record.severity === 'info' ? 'info' : 'success'}
-              variant="outlined"
-              label={t(failed ? 'feedbackStateFailed' : 'feedbackStateSucceeded')}
-            />
-            <Typography variant="body2" sx={{ fontWeight: 650, flex: 1 }}>{record.message}</Typography>
-          </Box>
-          {context.length ? (
+      chip={<Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+        <Chip size="small" variant="outlined" label={t('timelineSourceSession')} />
+        <Chip
+          size="small"
+          color={severity}
+          variant="outlined"
+          label={t(record.state === 'failed'
+            ? 'feedbackStateFailed'
+            : record.state === 'warning'
+              ? 'feedbackStateWarning'
+              : record.state === 'info'
+                ? 'feedbackStateInfo'
+                : 'feedbackStateSucceeded')}
+        />
+      </Box>}
+      title={<Typography variant="body2" sx={{ fontWeight: 650, flex: 1 }}>{record.message}</Typography>}
+      metadata={<>
+        {context.length ? (
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5, wordBreak: 'break-word' }}>
               {context.join(' · ')}
             </Typography>
@@ -237,104 +235,32 @@ function ActivityCard({ record }: { record: FeedbackRecord }) {
             <Typography variant="caption" color="text.disabled" component="time" dateTime={record.createdAt}>
               {formatTimestamp(record.createdAt)}
             </Typography>
-            {record.code ? <Typography variant="caption" color="text.disabled" sx={MONO}>{record.code}</Typography> : null}
           </Box>
-        </Box>
-      </Box>
-    </Paper>
+      </>}
+    />
   );
 }
 
 export function TasksPage({ onClose }: { onClose?: () => void }) {
   const { t } = useTranslation();
   const { records } = useFeedback();
-  const [days, setDays] = useState<TaskDay[] | null>(null);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlightRef = useRef(false);
-  const mountedRef = useRef(false);
-  const historyInitializedRef = useRef(false);
-  const requestControllerRef = useRef<AbortController | null>(null);
+  const {
+    days,
+    tasksById,
+    initialLoading,
+    latestError,
+    paginationError,
+    refreshing,
+    loadingMore,
+    hasMore,
+    nextCursor,
+    lastUpdatedAt,
+    refreshLatest,
+    loadMore,
+    retryLatest,
+    retryLoadMore,
+  } = useTaskStore();
   const loadMoreTargetRef = useRef<HTMLDivElement | null>(null);
-
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
-  /** Fetch only the newest three log days. Existing older pages remain in
-   * memory, while matching task ids are replaced by the freshest snapshots. */
-  const refreshLatest = useCallback(async () => {
-    if (inFlightRef.current || !mountedRef.current) return;
-    inFlightRef.current = true;
-    const controller = new AbortController();
-    requestControllerRef.current = controller;
-    try {
-      const page = await api.listTasks({ limitDays: PAGE_SIZE_DAYS }, controller.signal);
-      if (!mountedRef.current) return;
-      setDays((current) => mergeDays(current ?? [], page.days));
-      if (!historyInitializedRef.current) {
-        setNextCursor(page.nextCursor);
-        setHasMore(page.hasMore);
-        historyInitializedRef.current = true;
-      }
-      setLoadFailed(false);
-      setUpdatedAt(new Date().toISOString());
-      clearTimer();
-      if (page.days.some((day) => day.tasks.some(isTaskActive))) {
-        timerRef.current = setTimeout(() => void refreshLatest(), ACTIVE_POLL_MS);
-      }
-    } catch {
-      if (!mountedRef.current) return;
-      // Keep already-loaded task days visible on a transient failure. Manual
-      // refresh remains available; failed active polls do not spin forever.
-      setLoadFailed(true);
-      clearTimer();
-    } finally {
-      if (requestControllerRef.current === controller) requestControllerRef.current = null;
-      inFlightRef.current = false;
-    }
-  }, [clearTimer]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    void refreshLatest();
-    return () => {
-      mountedRef.current = false;
-      requestControllerRef.current?.abort();
-      requestControllerRef.current = null;
-      clearTimer();
-    };
-  }, [refreshLatest, clearTimer]);
-
-  const loadMore = useCallback(async () => {
-    if (!mountedRef.current || inFlightRef.current || loadingMore || !hasMore || !nextCursor) return;
-    inFlightRef.current = true;
-    const controller = new AbortController();
-    requestControllerRef.current = controller;
-    setLoadingMore(true);
-    try {
-      const page = await api.listTasks({ before: nextCursor, limitDays: PAGE_SIZE_DAYS }, controller.signal);
-      if (!mountedRef.current) return;
-      setDays((current) => mergeDays(current ?? [], page.days));
-      setNextCursor(page.nextCursor);
-      setHasMore(page.hasMore);
-      setLoadFailed(false);
-    } catch {
-      if (mountedRef.current) setLoadFailed(true);
-    } finally {
-      if (requestControllerRef.current === controller) requestControllerRef.current = null;
-      inFlightRef.current = false;
-      if (mountedRef.current) setLoadingMore(false);
-    }
-  }, [hasMore, loadingMore, nextCursor]);
 
   useEffect(() => {
     const target = loadMoreTargetRef.current;
@@ -346,19 +272,11 @@ export function TasksPage({ onClose }: { onClose?: () => void }) {
     return () => observer.disconnect();
   }, [hasMore, loadMore, nextCursor]);
 
-  const refresh = useCallback(async () => {
-    clearTimer();
-    setRefreshing(true);
-    try {
-      await refreshLatest();
-    } finally {
-      if (mountedRef.current) setRefreshing(false);
-    }
-  }, [clearTimer, refreshLatest]);
-
-  const ordered = useMemo(() => (days ?? []).flatMap((day) => day.tasks), [days]);
+  const ordered = useMemo(() => sortTasksNewestFirst([...tasksById.values()]), [tasksById]);
   const counts = useMemo(() => countTasksByState(ordered), [ordered]);
+  const timeline = useMemo(() => buildTimeline(records, days, Date.now()), [records, days]);
   const summaryStates: readonly TaskState[] = ['running', 'queued', 'failed', 'succeeded'];
+  const hasTaskData = tasksById.size > 0;
 
   return (
     <Box>
@@ -369,7 +287,7 @@ export function TasksPage({ onClose }: { onClose?: () => void }) {
             <Button
               variant="outlined"
               startIcon={refreshing ? <CircularProgress size={16} aria-hidden /> : <RefreshIcon />}
-              onClick={() => void refresh()}
+              onClick={() => void refreshLatest()}
               disabled={refreshing}
             >
               {t('tasksRefresh')}
@@ -382,67 +300,78 @@ export function TasksPage({ onClose }: { onClose?: () => void }) {
           </Box>
         }
       />
-      {records.length > 0 ? (
-        <Box sx={{ mb: 2.5 }}>
-          <Typography variant="subtitle2" sx={{ mb: 1 }}>{t('feedbackSessionActivity')}</Typography>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }} aria-live="polite">
-            {records.map((record) => <ActivityCard key={record.id} record={record} />)}
-          </Box>
+      {ordered.length > 0 ? (
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mb: 2 }}>
+          <Typography variant="body2" color="text.secondary">
+            {t('tasksCount', { count: counts.total })}
+          </Typography>
+          {summaryStates
+            .filter((state) => counts[state] > 0)
+            .map((state) => (
+              <Chip
+                key={state}
+                size="small"
+                variant="outlined"
+                color={taskStateColor(state)}
+                label={`${t(taskStateKey(state))} ${counts[state]}`}
+              />
+            ))}
+          {lastUpdatedAt ? (
+            <Typography variant="caption" color="text.disabled" sx={{ ml: 'auto' }}>
+              {t('tasksLastUpdated', { time: formatTimestamp(lastUpdatedAt) })}
+            </Typography>
+          ) : null}
         </Box>
       ) : null}
-      <Typography variant="subtitle2" sx={{ mb: 1 }}>{t('tasks')}</Typography>
-      {days === null && loadFailed ? (
-        <ErrorState message={t('tasksLoadFailed')} onRetry={() => void refresh()} />
-      ) : days === null ? (
+      {!hasTaskData && latestError ? (
+        <ErrorState message={t('tasksLoadFailed')} onRetry={() => void retryLatest()} />
+      ) : !hasTaskData && initialLoading ? (
         <LoadingState label={t('tasksLoading')} />
-      ) : ordered.length === 0 ? (
-        <EmptyState title={t('tasksEmpty')} />
-      ) : (
-        <>
-          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mb: 2 }}>
-            <Typography variant="body2" color="text.secondary">
-              {t('tasksCount', { count: counts.total })}
-            </Typography>
-            {summaryStates
-              .filter((state) => counts[state] > 0)
-              .map((state) => (
-                <Chip
-                  key={state}
-                  size="small"
-                  variant="outlined"
-                  color={taskStateColor(state)}
-                  label={`${t(taskStateKey(state))} ${counts[state]}`}
-                />
-              ))}
-            {loadFailed ? (
-              <Typography variant="caption" color="error">
-                {t('tasksLoadFailed')}
+      ) : null}
+      {timeline.length === 0 && !initialLoading && !latestError ? <EmptyState title={t('feedbackTimelineEmpty')} /> : null}
+      {timeline.length > 0 ? (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }} aria-live="polite">
+          {timeline.map((group) => (
+            <Box
+              component="section"
+              key={group.active ? 'active' : group.localDateKey}
+              aria-labelledby={group.active ? 'record-group-active' : `record-day-${group.localDateKey}`}
+            >
+              <Typography
+                id={group.active ? 'record-group-active' : `record-day-${group.localDateKey}`}
+                component="h3"
+                variant="subtitle1"
+                sx={{ mb: 1, fontWeight: 700 }}
+              >
+                {group.active ? t('timelineGroupActive') : formatLocalDate(group.localDateKey)}
               </Typography>
-            ) : null}
-            {updatedAt ? (
-              <Typography variant="caption" color="text.disabled" sx={{ ml: 'auto' }}>
-                {t('tasksLastUpdated', { time: formatTimestamp(updatedAt) })}
-              </Typography>
-            ) : null}
-          </Box>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }} aria-live="polite">
-            {(days ?? []).map((day) => (
-              <Box component="section" key={day.date} aria-labelledby={`task-day-${day.date}`}>
-                <Typography id={`task-day-${day.date}`} component="h3" variant="subtitle1" sx={{ mb: 1, fontWeight: 700 }}>
-                  {formatLogDay(day.date)}
-                </Typography>
-                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-                  {day.tasks.map((task) => <TaskCard key={task.id} task={task} />)}
-                </Box>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                {group.entries.map((entry) => entry.kind === 'task'
+                  ? <TaskCard key={`task-${entry.id}`} task={entry.task} />
+                  : <ActivityCard key={`notification-${entry.id}`} record={entry.record} />)}
               </Box>
-            ))}
-          </Box>
-          <Box ref={loadMoreTargetRef} data-testid="tasks-load-more-sentinel" sx={{ minHeight: 1, pt: 2, textAlign: 'center' }}>
-            {loadingMore ? <CircularProgress size={20} aria-label={t('tasksLoadingMore')} /> : null}
-            {!hasMore ? <Typography variant="caption" color="text.disabled">{t('tasksHistoryEnd')}</Typography> : null}
-          </Box>
-        </>
-      )}
+            </Box>
+          ))}
+        </Box>
+      ) : null}
+      {hasTaskData && latestError ? (
+        <Box role="alert" sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 2 }}>
+          <Typography variant="caption" color="error">{t('tasksLoadFailed')}</Typography>
+          <Button size="small" onClick={() => void retryLatest()}>{t('retry')}</Button>
+        </Box>
+      ) : null}
+      {paginationError ? (
+        <Box role="alert" sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 2 }}>
+          <Typography variant="caption" color="error">{t('tasksLoadFailed')}</Typography>
+          <Button size="small" onClick={() => void retryLoadMore()}>{t('retry')}</Button>
+        </Box>
+      ) : null}
+      {hasTaskData || hasMore ? (
+        <Box ref={loadMoreTargetRef} data-testid="tasks-load-more-sentinel" sx={{ minHeight: 1, pt: 2, textAlign: 'center' }}>
+          {loadingMore ? <CircularProgress size={20} aria-label={t('tasksLoadingMore')} /> : null}
+          {!hasMore && ordered.length > 0 ? <Typography variant="caption" color="text.disabled">{t('tasksHistoryEnd')}</Typography> : null}
+        </Box>
+      ) : null}
     </Box>
   );
 }

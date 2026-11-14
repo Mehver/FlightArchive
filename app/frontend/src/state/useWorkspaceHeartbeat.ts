@@ -5,10 +5,42 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StatusResponse, WorkspaceStatus } from '../api/types';
 
 export type ConnectivityState = 'checking' | 'online' | 'offline';
+export type WorkspaceHealth = ConnectivityState | 'degraded';
+export type WorkspaceDegradedReason =
+  | { kind: 'statusUnavailable' }
+  | { kind: 'notLoaded' }
+  | { kind: 'notWritable' }
+  | { kind: 'persistenceError'; detail: string };
+
+export function deriveWorkspaceDegradedReasons(
+  connectivity: ConnectivityState,
+  status: WorkspaceStatus | null,
+): WorkspaceDegradedReason[] {
+  if (connectivity !== 'online') return [];
+  if (status === null) return [{ kind: 'statusUnavailable' }];
+
+  const reasons: WorkspaceDegradedReason[] = [];
+  if (!status.persistence.loaded) reasons.push({ kind: 'notLoaded' });
+  if (!status.persistence.writable) reasons.push({ kind: 'notWritable' });
+  if (status.persistence.persistenceError !== null) {
+    reasons.push({ kind: 'persistenceError', detail: status.persistence.persistenceError });
+  }
+  return reasons;
+}
+
+export function deriveWorkspaceHealth(
+  connectivity: ConnectivityState,
+  status: WorkspaceStatus | null,
+): WorkspaceHealth {
+  if (connectivity !== 'online') return connectivity;
+  return deriveWorkspaceDegradedReasons(connectivity, status).length === 0 ? 'online' : 'degraded';
+}
 
 export interface WorkspaceHeartbeat {
   connectivity: ConnectivityState;
+  health: WorkspaceHealth;
   status: WorkspaceStatus | null;
+  degradedReasons: readonly WorkspaceDegradedReason[];
   recheck: () => Promise<void>;
 }
 
@@ -38,7 +70,9 @@ export function useWorkspaceHeartbeat(
       try {
         const response = await checkStatusRef.current(controller.signal);
         if (mounted && request === sequence) {
-          setStatus(response.status);
+          // Keep rendering safe if an endpoint response omits status. The
+          // connection responded, but persistence health cannot be established.
+          setStatus(response.status ?? null);
           setConnectivity('online');
         }
       } catch {
@@ -58,5 +92,7 @@ export function useWorkspaceHeartbeat(
   }, [intervalMs]);
 
   const recheck = useCallback(() => recheckRef.current(), []);
-  return { connectivity, status, recheck };
+  const health = deriveWorkspaceHealth(connectivity, status);
+  const degradedReasons = deriveWorkspaceDegradedReasons(connectivity, status);
+  return { connectivity, health, status, degradedReasons, recheck };
 }

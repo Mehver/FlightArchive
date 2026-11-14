@@ -43,6 +43,9 @@ describe('FlightGridView route presentation', () => {
       </LanguageProvider>,
     );
 
+    expect(screen.getByLabelText(/PEK.*to.*SHA/)).toBeTruthy();
+    expect(screen.getAllByText('PEK')).toHaveLength(2);
+    expect(screen.getAllByText('SHA')).toHaveLength(2);
     expect(screen.getAllByTestId('route-connector')).toHaveLength(1);
   });
 });

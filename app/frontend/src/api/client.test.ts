@@ -119,6 +119,33 @@ describe('api.listTasks', () => {
     await api.listTasks();
     expect(fetchMock).toHaveBeenCalledWith('/api/tasks', undefined);
   });
+
+  it('passes the same signal to fetch and preserves AbortError identity', async () => {
+    const abort = new DOMException('cancelled', 'AbortError');
+    const fetchMock = vi.fn(async () => { throw abort; });
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+
+    const failure = await api.listTasks({}, controller.signal).catch((error: unknown) => error);
+    expect(fetchMock).toHaveBeenCalledWith('/api/tasks', { signal: controller.signal });
+    expect(failure).toBe(abort);
+  });
+
+  it('preserves cancellation when fetch rejects after the signal was aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const failure = new TypeError('fetch failed after cancellation');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw failure; }));
+
+    await expect(api.getCatalogs(controller.signal)).rejects.toBe(failure);
+  });
+
+  it('still converts non-cancellation fetch failures to the network ApiError', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('connection refused'); }));
+    await expect(api.getCatalogs()).rejects.toMatchObject({
+      name: 'ApiError', httpStatus: 0, code: 'network', message: 'network',
+    });
+  });
 });
 
 describe('converged resource mutation client', () => {

@@ -12,60 +12,69 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
-  useState,
   type ReactNode,
 } from 'react';
 import { api } from '../api/client';
-import type { Catalogs } from '../api/types';
-import { useWorkspaceHeartbeat, type ConnectivityState } from './useWorkspaceHeartbeat';
-import { FeedbackProvider, useFeedback, type FeedbackContext, type FeedbackSeverity } from '../feedback/FeedbackCenter';
+import type { Catalogs, WorkspaceStatus } from '../api/types';
+import {
+  useWorkspaceHeartbeat,
+  type ConnectivityState,
+  type WorkspaceDegradedReason,
+  type WorkspaceHealth,
+} from './useWorkspaceHeartbeat';
+import { useFeedback, type FeedbackContext, type NotificationState } from '../feedback/FeedbackCenter';
+import { useAsyncResource } from './useAsyncResource';
 
 interface AppStateValue {
   connectivity: ConnectivityState;
+  workspaceHealth: WorkspaceHealth;
+  workspaceStatus: WorkspaceStatus | null;
+  workspaceDegradedReasons: readonly WorkspaceDegradedReason[];
   recheckConnection: () => Promise<void>;
   catalogs: Catalogs | null;
-  refreshCatalogs: () => Promise<void>;
+  catalogsLoading: boolean;
+  catalogsError: unknown | null;
+  refreshCatalogs: () => Promise<Catalogs | undefined>;
   refreshAll: () => Promise<void>;
-  notify: (message: string, severity?: FeedbackSeverity, context?: FeedbackContext) => void;
+  notify: (message: string, state?: NotificationState, context?: FeedbackContext) => void;
   showError: (error: unknown, fallback?: string, context?: FeedbackContext) => void;
 }
 
 const AppStateContext = createContext<AppStateValue | null>(null);
 
-function AppStateProviderInner({ children }: { children: ReactNode }) {
-  const [catalogs, setCatalogs] = useState<Catalogs | null>(null);
+export function AppStateProvider({ children }: { children: ReactNode }) {
   const { notify, showError } = useFeedback();
-  const { connectivity, recheck: recheckConnection } = useWorkspaceHeartbeat(api.status);
-
-  const refreshCatalogs = useCallback(async () => {
-    try {
-      setCatalogs(await api.getCatalogs());
-    } catch {
-      /* catalogs stay stale; status bar already signals backend issues */
-    }
-  }, []);
+  const {
+    connectivity,
+    health: workspaceHealth,
+    status: workspaceStatus,
+    degradedReasons: workspaceDegradedReasons,
+    recheck: recheckConnection,
+  } = useWorkspaceHeartbeat(api.status);
+  const loadCatalogs = useCallback((signal: AbortSignal) => api.getCatalogs(signal), []);
+  const catalogResource = useAsyncResource(loadCatalogs, { keepDataOnRefresh: true });
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([recheckConnection(), refreshCatalogs()]);
-  }, [recheckConnection, refreshCatalogs]);
-
-  // Catalogs are loaded once for consumers; unlike the heartbeat this is not
-  // a recurring sync. Mutations retain responsibility for targeted refreshes.
-  useEffect(() => { void refreshCatalogs(); }, [refreshCatalogs]);
+    await Promise.all([recheckConnection(), catalogResource.run()]);
+  }, [recheckConnection, catalogResource.run]);
 
   const value = useMemo<AppStateValue>(
     () => ({
       connectivity,
+      workspaceHealth,
+      workspaceStatus,
+      workspaceDegradedReasons,
       recheckConnection,
-      catalogs,
-      refreshCatalogs,
+      catalogs: catalogResource.data,
+      catalogsLoading: catalogResource.loading,
+      catalogsError: catalogResource.error,
+      refreshCatalogs: catalogResource.run,
       refreshAll,
       notify,
       showError,
     }),
-    [connectivity, recheckConnection, catalogs, refreshCatalogs, refreshAll, notify, showError],
+    [connectivity, workspaceHealth, workspaceStatus, workspaceDegradedReasons, recheckConnection, catalogResource.data, catalogResource.loading, catalogResource.error, catalogResource.run, refreshAll, notify, showError],
   );
 
   return (
@@ -73,12 +82,6 @@ function AppStateProviderInner({ children }: { children: ReactNode }) {
       {children}
     </AppStateContext.Provider>
   );
-}
-
-/** Includes exactly one feedback host so legacy AppState consumers and new
- * useFeedback consumers share records rather than rendering duplicate toasts. */
-export function AppStateProvider({ children }: { children: ReactNode }) {
-  return <FeedbackProvider><AppStateProviderInner>{children}</AppStateProviderInner></FeedbackProvider>;
 }
 
 export function useAppState(): AppStateValue {

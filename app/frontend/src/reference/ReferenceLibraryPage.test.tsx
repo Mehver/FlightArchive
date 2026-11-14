@@ -14,10 +14,9 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { Catalogs, FlightRecord } from '../api/types';
-import { LanguageProvider } from '../i18n';
-import { AppStateProvider } from '../state/AppState';
+import { renderWithAppProviders } from '../test/testUtils';
 import { ReferenceLibraryPage, stringSuggestions } from './ReferenceLibraryPage';
 
 afterEach(cleanup);
@@ -67,19 +66,31 @@ function mockBackend(options: {
   batchResults?: Array<{ status?: number; body: unknown }>;
   catalogs?: Catalogs;
   flights?: FlightRecord[];
-  catalogResults?: Catalogs[];
+  catalogResults?: Array<Catalogs | Error>;
+  flightResults?: Array<FlightRecord[] | Error>;
+  batchDeferred?: Promise<Response>;
 } = {}) {
   const batchCalls: BatchCall[] = [];
   const updateCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const batchQueue = [...(options.batchResults ?? [])];
   const catalogResults = [...(options.catalogResults ?? [])];
+  const flightResults = [...(options.flightResults ?? [])];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes('/api/status')) return jsonResponse(STATUS);
-      if (url === '/api/catalogs') return jsonResponse(catalogResults.shift() ?? options.catalogs ?? CATALOGS);
-      if (url === '/api/flights') return jsonResponse({ flights: options.flights ?? (FLIGHTS as FlightRecord[]) });
+      if (url === '/api/catalogs') {
+        const result = catalogResults.shift() ?? options.catalogs ?? CATALOGS;
+        if (result instanceof Error) throw result;
+        return jsonResponse(result);
+      }
+      if (url === '/api/flights') {
+        const result = flightResults.shift() ?? options.flights ?? (FLIGHTS as FlightRecord[]);
+        if (result instanceof Error) throw result;
+        return jsonResponse({ flights: result });
+      }
+      if (url.startsWith('/api/flights/') && init?.method === 'DELETE') return jsonResponse({ deleted: url.split('/').pop() });
       if (url.startsWith('/api/catalogs/') && init?.method === 'PUT') {
         updateCalls.push({ url, body: JSON.parse(String(init.body)) as Record<string, unknown> });
         return jsonResponse({ entry: {} });
@@ -87,6 +98,7 @@ function mockBackend(options: {
       if (url === '/api/catalogs/airlines/delete' && init?.method === 'POST') {
         const payload = JSON.parse(String(init.body)) as BatchCall;
         batchCalls.push(payload);
+        if (options.batchDeferred) return options.batchDeferred;
         const next = batchQueue.shift() ?? { body: { deleted: payload.keys } };
         return jsonResponse(next.body, next.status ?? 200);
       }
@@ -97,13 +109,7 @@ function mockBackend(options: {
 }
 
 function renderPage() {
-  render(
-    <LanguageProvider>
-      <AppStateProvider>
-        <ReferenceLibraryPage />
-      </AppStateProvider>
-    </LanguageProvider>,
-  );
+  renderWithAppProviders(<ReferenceLibraryPage />);
 }
 
 const firstRowVisible = async () => {
@@ -144,6 +150,45 @@ describe('ReferenceLibraryPage flight reference counts', () => {
     // The null aircraft type on MU's flight does not create a type reference.
     expect(countForRow('Aircraft Types', 'A320')).toBe('2');
     expect(countForRow('Aircraft Types', 'B738')).toBe('0');
+  });
+});
+
+describe('ReferenceLibraryPage read errors', () => {
+  it('shows catalog failure on a catalog tab and Retry performs a new request', async () => {
+    mockBackend({ catalogResults: [new Error('offline'), CATALOGS] });
+    renderPage();
+    fireEvent.click(screen.getByRole('tab', { name: 'Airlines' }));
+    expect(await screen.findByText('Failed to load catalogs.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('table', { name: 'Airlines' })).toBeTruthy();
+  });
+
+  it('shows flight load failure locally, retries the request, and does not add a duplicate notification', async () => {
+    mockBackend({ flightResults: [new Error('offline'), FLIGHTS as FlightRecord[]] });
+    renderPage();
+    expect(await screen.findByText('Failed to load flights.')).toBeTruthy();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('table', { name: 'Flights' })).toBeTruthy();
+    expect(screen.queryByText('Failed to load flights.')).toBeNull();
+  });
+
+  it('keeps mutation success feedback when the following flight refresh fails', async () => {
+    const record = {
+      ...FLIGHTS[0], id: 'flight-1', flightNumber: '100', departureDate: '2026-01-01', departureTime: null,
+    } as FlightRecord;
+    mockBackend({ flightResults: [[record], new Error('refresh failed')] });
+    renderPage();
+    const table = await screen.findByRole('table', { name: 'Flights' });
+    const row = within(table).getAllByRole('row').find((candidate) => candidate.textContent?.includes('CA100'))!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete Flight' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+
+    expect(await screen.findByText('Flight CA100 deleted.')).toBeTruthy();
+    expect(await screen.findByText('Failed to load flights.')).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('CA100')).toBeTruthy());
+    expect(screen.queryByText('Could not delete flight.')).toBeNull();
   });
 });
 
@@ -296,6 +341,24 @@ describe('ReferenceLibraryPage batch deletion', () => {
       ]),
     );
     await waitFor(() => expect(screen.queryByRole('button', { name: /Delete selected/ })).toBeNull());
+  });
+
+  it('guards a deferred batch deletion synchronously and disables confirmation while busy', async () => {
+    let resolve!: (response: Response) => void;
+    const pending = new Promise<Response>((done) => { resolve = done; });
+    const { batchCalls } = mockBackend({ batchDeferred: pending });
+    renderPage();
+    await firstRowVisible();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select CA' }));
+    fireEvent.click(screen.getByRole('button', { name: /delete selected \(1\)/i }));
+    const dialog = await screen.findByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(batchCalls).toEqual([{ keys: ['CA'], force: false }]);
+    expect(confirm.hasAttribute('disabled')).toBe(true);
+    expect(within(dialog).getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true);
+    await act(async () => resolve(jsonResponse({ deleted: ['CA'] })));
   });
 });
 

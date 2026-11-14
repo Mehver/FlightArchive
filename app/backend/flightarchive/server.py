@@ -134,7 +134,7 @@ def create_app(*, resource_root: str | Path | None = None, data_root: str | Path
     # TestClient instances do not share capacity.
     app.state.thumbnail_job_limiter = asyncio.Semaphore(config.thumbnails.job_concurrency)
     app.state.resource_lifecycle = ResourceLifecycleService(app)
-    app.state.background_tasks = BackgroundTaskRegistry(data / "flightarchive" / "log" / "task")
+    app.state.background_tasks = BackgroundTaskRegistry(data / "flightarchive" / "log" / "tasks")
     app.include_router(router)
     app.include_router(images_router)
 

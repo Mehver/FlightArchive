@@ -13,13 +13,14 @@
 
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PaperBoardingPassLayout } from '../api/types';
 import { LanguageProvider } from '../i18n';
 import { BoardingPassFrame } from './BoardingPassFrame';
 
 afterEach(cleanup);
+afterEach(() => vi.useRealTimers());
 
 function renderFrame(ui: React.ReactElement) {
   return render(<LanguageProvider>{ui}</LanguageProvider>);
@@ -76,5 +77,22 @@ describe('BoardingPassFrame', () => {
     fireEvent.error(img);
     expect(screen.queryByAltText(/paper front/i)).toBeNull();
     expect(screen.getByRole('img', { name: /image unavailable/i })).not.toBeNull();
+  });
+
+  it('shows delayed loading for prepared previews and unprepared covers, without fallback after failure', () => {
+    vi.useFakeTimers();
+    const { rerender } = renderFrame(<BoardingPassFrame slot="paperBoardingPassFront" flightId="f-1" resourcePath="obj/scan.png" layout={LAYOUT} />);
+    act(() => vi.advanceTimersByTime(150));
+    expect(screen.getByLabelText(/loading/i)).toBeTruthy();
+    fireEvent.load(screen.getByAltText(/paper front/i));
+    expect(screen.queryByLabelText(/loading/i)).toBeNull();
+
+    rerender(<LanguageProvider><BoardingPassFrame slot="paperBoardingPassFront" flightId="f-1" resourcePath="obj/cover.png" layout={undefined} /></LanguageProvider>);
+    act(() => vi.advanceTimersByTime(150));
+    expect(screen.getByLabelText(/loading/i)).toBeTruthy();
+    fireEvent.error(screen.getByAltText(/paper front/i));
+    expect(screen.queryByAltText(/paper front/i)).toBeNull();
+    expect(screen.queryByLabelText(/loading/i)).toBeNull();
+    expect(screen.getByRole('img', { name: /image unavailable/i })).toBeTruthy();
   });
 });

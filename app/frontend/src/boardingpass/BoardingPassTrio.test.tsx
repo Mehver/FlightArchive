@@ -11,13 +11,14 @@
 
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { FlightRecord, PaperBoardingPassLayout } from '../api/types';
 import { LanguageProvider } from '../i18n';
 import { BoardingPassTrio } from './BoardingPassTrio';
 
 afterEach(cleanup);
+afterEach(() => vi.useRealTimers());
 
 const LAYOUT: PaperBoardingPassLayout = {
   schemaVersion: 1,
@@ -146,5 +147,15 @@ describe('BoardingPassTrio compact prepared slots', () => {
   it('renders plain decorative sheets and placeholders without any image when nothing is bound', () => {
     const { container } = renderCompact(flight());
     expect(container.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  it('shows and clears a delayed indicator for a compact backing image', () => {
+    vi.useFakeTimers();
+    const { container } = renderCompact(flight(PREPARED_BACK));
+    act(() => vi.advanceTimersByTime(150));
+    const backing = container.querySelector('img[src*="paperBoardingPassBack/preview"]')!;
+    expect(backing.parentElement?.querySelector('[aria-label^="Loading"]')).not.toBeNull();
+    fireEvent.load(backing);
+    expect(backing.parentElement?.querySelector('[aria-label^="Loading"]')).toBeNull();
   });
 });

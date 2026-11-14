@@ -38,7 +38,7 @@ RFG owns the read-only resource root and `<data>/rfg/mapping.json`. FlightArchiv
 
 ### 1.2 Preview Configuration
 
-On first start, FlightArchive atomically seeds the restart-only, user-editable configuration file `<RFG_DATA_DIR>/flightarchive/v1/preview-config.json`. It is separate from both BusinessData and the disposable thumbnail cache. The file must be valid version 1 configuration; an invalid file blocks startup until it is corrected. Changes take effect only after restarting the backend.
+On first start, FlightArchive atomically seeds the restart-only, user-editable configuration file `<RFG_DATA_DIR>/flightarchive/v1/preview-config.json`. It is separate from both BusinessData and the disposable thumbnail cache. At startup, the path must be a regular file, must not be a symbolic link, and must be no larger than 64 KiB. The file must also be valid version 1 configuration; any violation blocks startup until it is corrected. Changes take effect only after restarting the backend.
 
 ```json
 {
@@ -56,7 +56,7 @@ On first start, FlightArchive atomically seeds the restart-only, user-editable c
 }
 ```
 
-`thumbnails.maxSourceBytes` defaults to 256 MiB. Raising it, the source-pixel limit, or job concurrency can increase memory use; concurrent image work has a corresponding memory cost. Changing thumbnail settings invalidates and reprofiles the thumbnail cache.
+`thumbnails.maxSourceBytes` defaults to 256 MiB. The inclusive ranges are: `maxSourceBytes` 1 MiB–1 GiB, `maxSourcePixels` 1,000,000–500,000,000, `maxDimension` 1–2048, `quality` 0–100, `jobConcurrency` 1–2, and `pillowImageMaxPixels` 1,000,000–500,000,000. Every scalar must be a strict JSON integer, and the document must contain exactly the documented keys. Unknown keys, missing keys, non-integers, and out-of-range values block startup. Raising the byte or pixel limits, or job concurrency, can increase memory use; concurrent image work has a corresponding memory cost. Changing thumbnail settings invalidates and reprofiles the thumbnail cache. All configuration changes are restart-only.
 
 `rfg.pillowImageMaxPixels` is the only supported host-configurable RFG image safety setting. It is applied before RFG initializes and affects perceptual hashes. RFG ZIP guards, hash capacity, and internal thresholds are not configurable through this file.
 
@@ -104,7 +104,11 @@ Release assets also include separately loadable `linux/amd64` and `linux/arm64` 
 
 Open http://localhost:8080 after the container starts. Without the optional cache mount, `/cache` remains an ordinary disposable container directory.
 
-The Activity & Tasks drawer combines session-only operation feedback with background-task history grouped by log date; activity is not persisted across reloads. Task history is loaded only while the drawer is open, starts with the newest three existing log dates, loads older dates while scrolling, and polls only while an active task needs a fresh latest-page snapshot.
+The Notifications & Tasks drawer combines session-only notifications with backend-persisted task history. The application loads the newest three existing UTC log days into its global task store, shares that history with the drawer, and loads older days while scrolling. While any task is queued or running, it polls even when the drawer is closed and stops after tasks reach terminal states. Active tasks appear in a dedicated first group. Other entries retain their valid UTC instants, including future instants, and are grouped for display by the user's local activity date with newest dates first; only invalid times fall back to the current time. Session notifications exist only for the current session and clear on reload; task history persists in backend JSONL logs.
+
+Polling also tracks the creation dates of known active tasks outside the newest three days, without moving the older-history cursor. Current-session task phases notify once regardless of whether POST or GET arrives first; historical loading and progress-only updates do not replay notifications. Task-history loading errors do not block session notifications. Closing a resource picker does not cancel an already submitted ignore operation: success is reported globally, while failure is global if the original dialog is closed; an old operation cannot change a newly opened dialog.
+
+Task feedback is stored in the fixed `<RFG_DATA_DIR>/flightarchive/log/tasks/` directory and retained across restarts. The old `flightarchive/log/task/` directory is not read, migrated, or deleted. The backend worker executes its real in-memory FIFO queue; logs are feedback, not commands or a replay source. Reading interrupted history conservatively records failure, preserving successful items; without a reliable terminal record, success is not inferred. A failed task can have zero failed items and is then shown as **Result Unconfirmed**. Task timestamps use UTC with six fractional digits and `+00:00`; the frontend also accepts `Z` and compares instants without losing microsecond identity.
 
 ---
 

@@ -14,7 +14,7 @@
  * the standard forced-delete flow for referenced entries).
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -42,13 +42,14 @@ import type { AircraftType, Airline, Airport, FlightRecord } from '../api/types'
 import { useAppState } from '../state/AppState';
 import { PageHeader } from '../components/PageHeader';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { EmptyState, LoadingState } from '../components/States';
+import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { displayFlightNumber, displayName, UNLISTED_REFERENCE_NOTE } from '../utils/format';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { CatalogEntryDialog, catalogEntryKey, catalogEntryPayloadKey, type CatalogEntry, type CatalogKind } from './CatalogEntryDialog';
 import { isAircraftTypeIcao, isAirlineCode, isAirportCode } from '../flights/flightFormat';
 import { FlightDialog } from '../flights/FlightDialog';
 import { hexToCss } from '../theme/colors';
+import { useAsyncResource } from '../state/useAsyncResource';
 
 type LibraryKind = CatalogKind | 'flights';
 type SortDirection = 'asc' | 'desc';
@@ -95,7 +96,7 @@ export function stringSuggestions(values: readonly (string | null)[], collator: 
 
 export function ReferenceLibraryPage() {
   const { t, language } = useTranslation();
-  const { catalogs, refreshAll, notify, showError } = useAppState();
+  const { catalogs, catalogsLoading, catalogsError, refreshCatalogs, notify, showError } = useAppState();
   const [activeTab, setActiveTab] = useState<LibraryKind>('flights');
   const kind: CatalogKind = activeTab === 'flights' ? 'airlines' : activeTab;
   const [query, setQuery] = useState('');
@@ -107,10 +108,10 @@ export function ReferenceLibraryPage() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [bulkDeleteForce, setBulkDeleteForce] = useState(false);
+  const [bulkDeleteBusy, setBulkDeleteBusy] = useState(false);
+  const bulkDeleteInFlight = useRef(false);
   // Flight references are deliberately loaded separately from the catalogs:
   // an unavailable count must not make catalog maintenance unavailable.
-  const [flights, setFlights] = useState<FlightRecord[]>([]);
-  const [flightsLoading, setFlightsLoading] = useState(true);
   const [flightDialogOpen, setFlightDialogOpen] = useState(false);
   const [editingFlight, setEditingFlight] = useState<FlightRecord | null>(null);
   const [savingFlight, setSavingFlight] = useState(false);
@@ -154,21 +155,9 @@ export function ReferenceLibraryPage() {
     return direction === 'asc' ? result : -result;
   };
 
-  const fetchFlights = useCallback(async () => {
-    setFlightsLoading(true);
-    try {
-      const result = await api.listFlights();
-      setFlights(result.flights);
-    } catch (error) {
-      showError(error, t('failedToLoadFlights'), { action: t('failedToLoadFlights'), form: t('flightReference') });
-    } finally {
-      setFlightsLoading(false);
-    }
-  }, [showError, t]);
-
-  useEffect(() => {
-    void fetchFlights();
-  }, [fetchFlights]);
+  const loadFlights = useCallback(async (signal: AbortSignal) => (await api.listFlights({}, signal)).flights, []);
+  const flightsResource = useAsyncResource(loadFlights, { keepDataOnRefresh: true });
+  const flights = flightsResource.data ?? [];
 
   const entries: CatalogEntry[] = useMemo(() => {
     if (!catalogs) return [];
@@ -368,13 +357,13 @@ export function ReferenceLibraryPage() {
         : catalogEntryPayloadKey(kind, entry);
       await api.putCatalogEntry(kind, key, entry);
       if (editing) {
-        notify(t(editing.derived ? 'catalogEntryAdded' : 'catalogEntryUpdated'), 'success', { resource: catalogEntryKey(kind, editing.entry), form: t('flightReference') });
+        notify(t(editing.derived ? 'catalogEntryAdded' : 'catalogEntryUpdated'), 'succeeded', { resource: catalogEntryKey(kind, editing.entry), form: t('flightReference') });
       } else {
-        notify(t('catalogEntryAdded'), 'success', { form: t('flightReference') });
+        notify(t('catalogEntryAdded'), 'succeeded', { form: t('flightReference') });
       }
       setDialogOpen(false);
       setEditing(null);
-      await refreshAll();
+      void refreshCatalogs();
     } catch (error) {
       showError(error, t('couldNotSaveCatalog'), { action: t('save'), form: t('flightReference') });
     } finally {
@@ -386,10 +375,10 @@ export function ReferenceLibraryPage() {
     if (!deleting) return;
     try {
       await api.deleteCatalogEntries(kind, [catalogEntryKey(kind, deleting)], force);
-      notify(t('catalogEntryDeleted', { key: catalogEntryKey(kind, deleting) }), 'success', { resource: catalogEntryKey(kind, deleting), form: t('flightReference') });
+      notify(t('catalogEntryDeleted', { key: catalogEntryKey(kind, deleting) }), 'succeeded', { resource: catalogEntryKey(kind, deleting), form: t('flightReference') });
       setDeleting(null);
       setDeleteForce(false);
-      await refreshAll();
+      void refreshCatalogs();
     } catch (error) {
       if (error instanceof ApiError && error.httpStatus === 409 && !force) {
         setDeleteForce(true);
@@ -404,52 +393,57 @@ export function ReferenceLibraryPage() {
   // confirmation exactly like the single-row flow.
   const deleteSelectedEntries = async (force = false) => {
     const keys = [...selected];
-    if (keys.length === 0) return;
+    if (keys.length === 0 || bulkDeleteInFlight.current) return;
+    bulkDeleteInFlight.current = true;
+    setBulkDeleteBusy(true);
     try {
       const result = await api.deleteCatalogEntries(kind, keys, force);
-      notify(t('catalogEntriesDeleted', { count: result.deleted.length }), 'success', { form: t('flightReference') });
+      notify(t('catalogEntriesDeleted', { count: result.deleted.length }), 'succeeded', { form: t('flightReference') });
       setSelected(new Set());
       setBulkDeleting(false);
       setBulkDeleteForce(false);
-      await refreshAll();
+      void refreshCatalogs();
     } catch (error) {
       if (error instanceof ApiError && error.httpStatus === 409 && !force) {
         setBulkDeleteForce(true);
       } else {
         showError(error, t('couldNotDeleteCatalog'), { action: t('delete'), form: t('flightReference') });
       }
+    } finally {
+      bulkDeleteInFlight.current = false;
+      setBulkDeleteBusy(false);
     }
   };
 
   const saveFlight = async (payload: Partial<FlightRecord>) => {
     setSavingFlight(true);
+    let committed = false;
     try {
       if (editingFlight) {
         const updated = await api.updateFlight(editingFlight.id, payload);
-        notify(t('flightUpdated'), 'success', { resource: editingFlight.id, form: t('flightReference') });
+        notify(t('flightUpdated'), 'succeeded', { resource: editingFlight.id, form: t('flightReference') });
         setEditingFlight(updated.flight);
-        setFlights((current) => current.map((f) => f.id === updated.flight.id ? updated.flight : f));
       } else {
         const created = await api.createFlight(payload);
-        notify(t('flightAdded'), 'success', { resource: created.flight.id, form: t('flightReference') });
+        notify(t('flightAdded'), 'succeeded', { resource: created.flight.id, form: t('flightReference') });
         setEditingFlight(created.flight);
-        setFlights((current) => [created.flight, ...current]);
       }
-      await fetchFlights();
+      committed = true;
     } catch (error) {
       showError(error, t('couldNotSaveFlight'), { action: t('save'), resource: editingFlight?.id, form: t('flightReference') });
     } finally {
       setSavingFlight(false);
     }
+    if (committed) void flightsResource.run();
   };
 
   const deleteOneFlight = async () => {
     if (!deletingFlight) return;
     try {
       await api.deleteFlight(deletingFlight.id);
-      notify(t('flightDeleted', { flightNumber: displayFlightNumber(deletingFlight.airlineCode, deletingFlight.flightNumber) }), 'success', { resource: deletingFlight.id, form: t('flightReference') });
+      notify(t('flightDeleted', { flightNumber: displayFlightNumber(deletingFlight.airlineCode, deletingFlight.flightNumber) }), 'succeeded', { resource: deletingFlight.id, form: t('flightReference') });
       setDeletingFlight(null);
-      await fetchFlights();
+      void flightsResource.run();
     } catch (error) {
       showError(error, t('couldNotDeleteFlight'), { action: t('delete'), resource: deletingFlight.id, form: t('flightReference') });
     }
@@ -464,11 +458,11 @@ export function ReferenceLibraryPage() {
         await api.deleteFlight(id);
         deletedCount++;
       }
-      notify(t('flightsDeleted', { count: deletedCount }), 'success', { form: t('flightReference') });
+      notify(t('flightsDeleted', { count: deletedCount }), 'succeeded', { form: t('flightReference') });
       setSelected(new Set());
-      await fetchFlights();
+      void flightsResource.run();
     } catch (error) {
-      await fetchFlights();
+      void flightsResource.run();
       showError(error, t('couldNotDeleteFlight'), { action: t('delete'), form: t('flightReference') });
     } finally {
       setBulkDeletingFlights(false);
@@ -580,6 +574,7 @@ export function ReferenceLibraryPage() {
             color="error"
             variant="outlined"
             startIcon={<DeleteIcon />}
+            disabled={activeTab !== 'flights' && bulkDeleteBusy}
             onClick={() => {
               if (activeTab === 'flights') {
                 setBulkDeletingFlights(true);
@@ -596,8 +591,16 @@ export function ReferenceLibraryPage() {
         ) : null}
       </Box>
 
+      {activeTab === 'flights' && flightsResource.error && flightsResource.data !== null ? (
+        <ErrorState message={t('failedToLoadFlights')} onRetry={() => void flightsResource.retry()} />
+      ) : activeTab !== 'flights' && catalogsError && catalogs !== null ? (
+        <ErrorState message={t('failedToLoadCatalogs')} onRetry={() => void refreshCatalogs()} />
+      ) : null}
+
       {activeTab === 'flights' ? (
-        flightsLoading ? (
+        flightsResource.error && flightsResource.data === null ? (
+          <ErrorState message={t('failedToLoadFlights')} onRetry={() => void flightsResource.retry()} />
+        ) : flightsResource.loading ? (
           <LoadingState label={t('loadingFlights')} />
         ) : filteredFlights.length === 0 ? (
           <EmptyState title={t('noFlights')} hint={t('noFlightsHint')} />
@@ -658,7 +661,9 @@ export function ReferenceLibraryPage() {
             </Table>
           </TableContainer>
         )
-      ) : catalogs === null ? (
+      ) : catalogsError && catalogs === null ? (
+        <ErrorState message={t('failedToLoadCatalogs')} onRetry={() => void refreshCatalogs()} />
+      ) : catalogsLoading && catalogs === null ? (
         <LoadingState />
       ) : filtered.length === 0 ? (
         <EmptyState title={t('libraryEmpty')} />
@@ -791,7 +796,7 @@ export function ReferenceLibraryPage() {
         onSave={(payload) => void saveFlight(payload)}
         onRecordChanged={(updated) => {
           setEditingFlight(updated);
-          setFlights((current) => current.map((flight) => flight.id === updated.id ? updated : flight));
+          void flightsResource.run();
         }}
         onClose={() => {
           setFlightDialogOpen(false);
@@ -846,6 +851,7 @@ export function ReferenceLibraryPage() {
         message={t('deleteCatalogSelectionMessage', { count: selected.size })}
         confirmLabel={t('delete')}
         danger
+        busy={bulkDeleteBusy}
         onConfirm={() => void deleteSelectedEntries()}
         onClose={() => setBulkDeleting(false)}
       />
@@ -855,6 +861,7 @@ export function ReferenceLibraryPage() {
         message={t('entriesReferencedMessage', { count: selected.size })}
         confirmLabel={t('deleteAnyway')}
         danger
+        busy={bulkDeleteBusy}
         onConfirm={() => void deleteSelectedEntries(true)}
         onClose={() => {
           setBulkDeleting(false);

@@ -4,6 +4,9 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import {
   AppBar,
+  Alert,
+  AlertTitle,
+  Badge,
   Box,
   CssBaseline,
   Drawer,
@@ -28,6 +31,7 @@ import LightModeIcon from '@mui/icons-material/LightMode';
 import CloudDoneOutlinedIcon from '@mui/icons-material/CloudDoneOutlined';
 import CloudOffOutlinedIcon from '@mui/icons-material/CloudOffOutlined';
 import SyncOutlinedIcon from '@mui/icons-material/SyncOutlined';
+import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import { AppStateProvider, useAppState } from './state/AppState';
@@ -37,13 +41,33 @@ import { ReferenceLibraryPage } from './reference/ReferenceLibraryPage';
 import { ResourceMappingsPage } from './resources/ResourceMappingsPage';
 import { FeedbackDrawer } from './tasks/FeedbackDrawer';
 import { useTranslation } from './i18n';
+import { FeedbackProvider, useFeedback } from './feedback/FeedbackCenter';
+import { TaskStoreProvider } from './state/TaskStore';
 
 const DRAWER_WIDTH = 232;
 
 type PageKey = 'flights' | 'flightReference' | 'resourceMappings';
 
+export function FeedbackCenterButton({ open, onOpen }: { open: boolean; onOpen: () => void }) {
+  const { t } = useTranslation();
+  const { unread } = useFeedback();
+  return (
+    <Tooltip title={t('feedbackCenter')}>
+      <IconButton
+        aria-label={`${t('feedbackCenter')}: ${t(unread ? 'feedbackUnread' : 'feedbackRead')}`}
+        aria-pressed={open}
+        onClick={onOpen}
+      >
+        <Badge color="error" variant="dot" invisible={!unread}>
+          <NotificationsOutlinedIcon />
+        </Badge>
+      </IconButton>
+    </Tooltip>
+  );
+}
+
 function Shell() {
-  const { connectivity, recheckConnection } = useAppState();
+  const { workspaceHealth, workspaceDegradedReasons, recheckConnection } = useAppState();
   const { language, toggleLanguage, t } = useTranslation();
   const [page, setPage] = useState<PageKey>('flights');
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -61,6 +85,17 @@ function Shell() {
   const theme = useMemo(() => buildTheme(mode), [mode]);
   const isDesktop = useMediaQuery(theme.breakpoints.up('md'));
   const drawerWidth = isDesktop ? (drawerOpen ? DRAWER_WIDTH : 64) : DRAWER_WIDTH;
+  const degradedReasonText = workspaceDegradedReasons.map((reason) => {
+    switch (reason.kind) {
+      case 'statusUnavailable': return t('workspaceStatusUnavailable');
+      case 'notLoaded': return t('workspaceNotLoaded');
+      case 'notWritable': return t('workspaceNotWritable');
+      case 'persistenceError': return t('workspacePersistenceError', { error: reason.detail });
+    }
+  });
+  const connectionStateText = t(`connection${workspaceHealth[0].toUpperCase()}${workspaceHealth.slice(1)}` as 'connectionChecking' | 'connectionOnline' | 'connectionOffline' | 'connectionDegraded');
+  const degradedSummary = degradedReasonText.join('; ');
+  const connectionDescription = `${t('connectionStatus')}: ${connectionStateText}${degradedSummary ? `. ${degradedSummary}` : ''}. ${t('recheckConnection')}`;
 
   const primaryItems: { key: PageKey; label: string; icon: ReactNode }[] = [
     { key: 'flights', label: t('flightDisplay'), icon: <FlightTakeoffIcon /> },
@@ -123,23 +158,22 @@ function Shell() {
             <Typography variant="h6" component="div" sx={{ flexGrow: 1 }}>
               FlightArchive
             </Typography>
-            <Tooltip title={`${t('connectionStatus')}: ${t(`connection${connectivity[0].toUpperCase()}${connectivity.slice(1)}` as 'connectionChecking' | 'connectionOnline' | 'connectionOffline')}. ${t('recheckConnection')}`}>
+            <Tooltip title={connectionDescription}>
               <IconButton
-                aria-label={`${t('connectionStatus')}: ${t(`connection${connectivity[0].toUpperCase()}${connectivity.slice(1)}` as 'connectionChecking' | 'connectionOnline' | 'connectionOffline')}. ${t('recheckConnection')}`}
-                color={connectivity === 'offline' ? 'error' : connectivity === 'checking' ? 'warning' : undefined}
+                aria-label={connectionDescription}
+                color={workspaceHealth === 'offline' ? 'error' : workspaceHealth === 'checking' || workspaceHealth === 'degraded' ? 'warning' : undefined}
                 onClick={() => { void recheckConnection(); }}
-                sx={connectivity === 'online' ? {
+                sx={workspaceHealth === 'online' ? {
                   color: 'productAccent.main',
                 } : undefined}
               >
-                {connectivity === 'online' ? <CloudDoneOutlinedIcon /> : connectivity === 'offline' ? <CloudOffOutlinedIcon /> : <SyncOutlinedIcon />}
+                {workspaceHealth === 'online' ? <CloudDoneOutlinedIcon />
+                  : workspaceHealth === 'offline' ? <CloudOffOutlinedIcon />
+                    : workspaceHealth === 'degraded' ? <WarningAmberOutlinedIcon />
+                      : <SyncOutlinedIcon />}
               </IconButton>
             </Tooltip>
-            <Tooltip title={t('feedbackCenter')}>
-              <IconButton aria-label={t('feedbackCenter')} onClick={() => setTasksOpen(true)}>
-                <NotificationsOutlinedIcon />
-              </IconButton>
-            </Tooltip>
+            <FeedbackCenterButton open={tasksOpen} onOpen={() => setTasksOpen(true)} />
             <Tooltip title={language === 'en' ? t('switchToChinese') : t('switchToEnglish')}>
               <IconButton aria-label={language === 'en' ? t('switchToChinese') : t('switchToEnglish')} onClick={toggleLanguage}>
                 <Typography variant="caption" component="span" sx={{ fontWeight: 700 }}>
@@ -201,6 +235,12 @@ function Shell() {
           }}
         >
           <Toolbar />
+          {workspaceHealth === 'degraded' ? (
+            <Alert severity="warning" sx={{ mt: 2, mb: 1 }}>
+              <AlertTitle>{t('workspaceDegradedTitle')}</AlertTitle>
+              {degradedSummary}
+            </Alert>
+          ) : null}
           {page === 'flights' ? <FlightsPage /> : null}
           {page === 'flightReference' ? <ReferenceLibraryPage /> : null}
           {page === 'resourceMappings' ? <ResourceMappingsPage /> : null}
@@ -212,8 +252,12 @@ function Shell() {
 
 export default function App() {
   return (
-    <AppStateProvider>
-      <Shell />
-    </AppStateProvider>
+    <FeedbackProvider>
+      <TaskStoreProvider>
+        <AppStateProvider>
+          <Shell />
+        </AppStateProvider>
+      </TaskStoreProvider>
+    </FeedbackProvider>
   );
 }

@@ -80,3 +80,7 @@ export function taskStateKey(state: TaskState): TranslationKey {
       return 'taskStateFailed';
   }
 }
+
+export function taskResultKey(task: Pick<TaskRecord, 'state' | 'failed'>): TranslationKey {
+  return task.state === 'failed' && task.failed === 0 ? 'taskResultUnconfirmed' : taskStateKey(task.state);
+}

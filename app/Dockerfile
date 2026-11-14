@@ -7,6 +7,7 @@ WORKDIR /src/app/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN corepack enable && pnpm install --frozen-lockfile
 COPY frontend ./
+COPY test-fixtures /src/app/test-fixtures
 RUN pnpm run build
 
 FROM python:3.14-slim AS runtime

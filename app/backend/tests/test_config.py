@@ -31,6 +31,7 @@ from flightarchive.config import (
     ConfigError,
     config_path,
     default_config_document,
+    parse_runtime_config,
 )
 from flightarchive.server import _directory, create_app
 from flightarchive.thumbnails import (
@@ -156,6 +157,78 @@ def test_valid_custom_limits_are_wired_into_store_and_semaphore(tmp_path):
         response = client.get("/images/inbox/ticket.png")
         assert response.status_code == 200
         assert Image.open(io.BytesIO(response.content)).size == (256, 192)
+
+
+@pytest.mark.parametrize("edge", ("minimum", "maximum"))
+def test_every_preview_config_range_accepts_its_inclusive_edge(edge):
+    document = default_config_document()
+    bounds = {
+        "maxSourceBytes": (1024 * 1024, 1024 ** 3),
+        "maxSourcePixels": (1_000_000, 500_000_000),
+        "maxDimension": (1, 2048),
+        "quality": (0, 100),
+        "jobConcurrency": (1, 2),
+    }
+    index = 0 if edge == "minimum" else 1
+    for key, values in bounds.items():
+        document["thumbnails"][key] = values[index]
+    document["rfg"]["pillowImageMaxPixels"] = (1_000_000, 500_000_000)[index]
+    parsed = parse_runtime_config(document)
+    assert parsed.thumbnails.max_source_bytes == bounds["maxSourceBytes"][index]
+    assert parsed.rfg.pillow_image_max_pixels == (1_000_000, 500_000_000)[index]
+
+
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ("thumbnails", "maxSourceBytes"),
+        ("thumbnails", "maxSourcePixels"),
+        ("thumbnails", "maxDimension"),
+        ("thumbnails", "quality"),
+        ("thumbnails", "jobConcurrency"),
+        ("rfg", "pillowImageMaxPixels"),
+    ],
+)
+def test_preview_config_requires_every_exact_nested_key(section, key):
+    document = default_config_document()
+    document[section].pop(key)
+
+    with pytest.raises(ConfigError):
+        parse_runtime_config(document)
+
+
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ("thumbnails", "maxSourceBytes"),
+        ("thumbnails", "maxSourcePixels"),
+        ("thumbnails", "maxDimension"),
+        ("thumbnails", "quality"),
+        ("thumbnails", "jobConcurrency"),
+        ("rfg", "pillowImageMaxPixels"),
+    ],
+)
+@pytest.mark.parametrize("invalid", [True, "1", 1.0, None], ids=["bool", "string", "float", "null"])
+def test_preview_config_numeric_values_are_strict_integers(section, key, invalid):
+    document = default_config_document()
+    document[section][key] = invalid
+
+    with pytest.raises(ConfigError):
+        parse_runtime_config(document)
+
+
+def test_preview_config_is_currently_restart_only(tmp_path):
+    root, data, cache = _roots(tmp_path)
+    application = create_app(resource_root=root, data_root=data, cache_dir=cache)
+    initial = application.state.runtime_config
+    document = default_config_document()
+    document["thumbnails"]["maxDimension"] = 128
+    _write_config(data, document)
+
+    assert application.state.runtime_config is initial
+    assert application.state.thumbnail_store.max_dimension == initial.thumbnails.max_dimension
+    restarted = create_app(resource_root=root, data_root=data, cache_dir=tmp_path / "second-cache")
+    assert restarted.state.runtime_config.thumbnails.max_dimension == 128
 
 
 def _mutated(change) -> dict:

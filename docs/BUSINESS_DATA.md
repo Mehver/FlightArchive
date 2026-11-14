@@ -11,11 +11,15 @@
 
 There is no browser-durable business persistence and no snapshot import/export API. The frontend build is image content, not data-volume content.
 
-On first startup without a local business-data file, FlightArchive seeds its version-controlled catalogs. The airline seed includes a curated conversion of the legacy workspace airline list (names, codes, alliances, and theme colors) and retains useful current-only airlines. Legacy flights, layouts, settings, resource mappings, paths, and logo references are not imported; all seeded logo resource fields, including dark variants, are null. If disk loading finds an invalid entry, the original file is copied to `business-data.corrupt-<ts>.json` before loading continues without that entry.
+On first startup without a local business-data file, FlightArchive seeds its version-controlled catalogs. The airline seed includes a curated conversion of the legacy workspace airline list (names, codes, alliances, and theme colors) and retains useful current-only airlines. Legacy flights, layouts, settings, resource mappings, paths, and logo references are not imported; all seeded logo resource fields, including dark variants, are null.
+
+Loading has two error levels. A **document-level fatal** error rejects the whole file before domain loading: unreadable/invalid JSON, a non-object root, an unsupported or non-strict `schemaVersion`, a missing or wrongly typed required collection/settings object, globally forbidden legacy/local fields, unsupported aircraft-type fields, invalid persisted resource paths, or invalid boarding-pass presentation/layout metadata. An **entity-level skip** happens only after that parser gate: an ordinary airline, airport, aircraft type, or flight that fails domain-model validation is omitted while valid neighboring entities load. If any entity is skipped, the unchanged original file is copied to `business-data.corrupt-<ts>.json`; the invalid entity is not silently rewritten into the source file.
 
 ## Top-level schema
 
 `schemaVersion: 1` is supported and must be a strict integer (not a boolean or numeric string). A document must contain arrays `airlines`, `airports`, `aircraftTypes`, `flights`, and object `settings`. Missing, future, or non-object versions are rejected. The persistence whitelist emits exactly those fields plus `schemaVersion`.
+
+Unknown fields follow the current parser/model boundary rather than one universal rule. Unknown top-level fields are discarded by the persistence whitelist. Unknown fields on ordinary airline, airport, and flight objects pass the document parser but are ignored when domain models are built. Aircraft-type objects reject unsupported fields at the document gate. Layout/crop/placement/electronic-presentation structures reject unknown or invalid fields, and persisted resource-path validation rejects temporary `inbox/` or `ignore/` paths and other non-stable relations. These parser-level rejections are document-level fatal, not entity skips.
 
 Schema 1 is deliberately a breaking local-data contract: retired fields and compatibility aliases are rejected rather than migrated. An incompatible file must be corrected or replaced before it can be loaded; FlightArchive does not silently reinterpret legacy business data.
 

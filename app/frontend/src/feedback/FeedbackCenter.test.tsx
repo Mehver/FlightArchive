@@ -3,34 +3,48 @@
 
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ReactNode } from 'react';
+import type { TaskRecord } from '../api/types';
 import { ApiError } from '../api/client';
-import { LanguageProvider } from '../i18n';
-import { TasksPage } from '../tasks/TasksPage';
-import { FeedbackProvider, useFeedback } from './FeedbackCenter';
+import { FeedbackCenterButton } from '../App';
+import { FeedbackDrawer } from '../tasks/FeedbackDrawer';
+import {
+  notificationSeverity,
+  useFeedback,
+  type NotificationState,
+} from './FeedbackCenter';
+import { cleanupTestEnvironment, renderWithFeedbackProviders, renderWithTaskStoreProviders } from '../test/testUtils';
 
-function ModuleButton({ module, error = false }: { module: string; error?: boolean }) {
-  const { notify, showError } = useFeedback();
-  return (
-    <button onClick={() => error
-      ? showError(new Error('internal'), 'Could not save.', { form: module })
-      : notify('Saved.', 'success', { form: module })}
-    >
-      {module}
-    </button>
-  );
-}
+const queuedTask: TaskRecord = {
+  id: 'task-queued',
+  kind: 'fingerprints',
+  state: 'queued',
+  createdAt: '2026-09-24T10:00:00.000Z',
+  startedAt: null,
+  finishedAt: null,
+  total: 1,
+  completed: 0,
+  succeeded: 0,
+  failed: 0,
+  items: [{ virtualPath: 'pass.png', algorithm: 'sha256', state: 'queued', code: null, message: null }],
+};
 
 function Inspector() {
-  const { records, showError } = useFeedback();
+  const { records, unread, showError } = useFeedback();
   return (
     <>
       <button onClick={() => showError(new ApiError(503, 'resource-committed-refresh-failed', 'refresh failed'))}>B4</button>
       <output data-testid="records">{JSON.stringify(records)}</output>
+      <output data-testid="unread">{String(unread)}</output>
     </>
   );
+}
+
+function NotifyButton({ state = 'succeeded', message = 'Saved.' }: { state?: NotificationState; message?: string }) {
+  const { notify } = useFeedback();
+  return <button onClick={() => notify(message, state, { form: 'flight-form' })}>{message}</button>;
 }
 
 function BulkFeedback() {
@@ -38,50 +52,184 @@ function BulkFeedback() {
   return <button onClick={() => { for (let index = 0; index < 205; index += 1) notify(`Saved ${index}.`); }}>bulk</button>;
 }
 
-function renderFeedback(children: ReactNode) {
-  return render(<LanguageProvider><FeedbackProvider>{children}</FeedbackProvider></LanguageProvider>);
+function SameTickFeedback() {
+  const { notify } = useFeedback();
+  return <button onClick={() => { notify('First toast.'); notify('Second toast.', 'warning'); notify('Third toast.', 'info'); }}>same tick</button>;
+}
+
+function TransitionButton() {
+  const { emit } = useFeedback();
+  return <button onClick={() => emit({ kind: 'task-transition', task: queuedTask, from: null, to: 'queued', message: 'Task queued.' })}>transition</button>;
+}
+
+function SameTickMixedFeedback() {
+  const { emit } = useFeedback();
+  return <button onClick={() => {
+    emit({ kind: 'task-transition', task: queuedTask, from: null, to: 'queued', message: 'First task queued.' });
+    emit({ kind: 'notification', state: 'warning', message: 'Second notification.' });
+    emit({
+      kind: 'task-transition',
+      task: { ...queuedTask, id: 'task-failed', state: 'failed', finishedAt: '2026-09-24T10:00:01.000Z', failed: 1 },
+      from: 'queued',
+      to: 'failed',
+      message: 'Third task failed.',
+    });
+  }}>mixed same tick</button>;
+}
+
+function ReadHarness() {
+  const { notify, unread, markRead } = useFeedback();
+  return (
+    <>
+      <button onClick={() => notify('Unread event.')}>notify</button>
+      <button onClick={markRead}>mark read</button>
+      <output data-testid="unread">{String(unread)}</output>
+    </>
+  );
+}
+
+function DrawerHarness() {
+  const { notify, unread } = useFeedback();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => notify('Drawer event.')}>drawer notify</button>
+      <button onClick={() => notify('Open drawer event.')}>notify while open</button>
+      <button onClick={() => setOpen(true)}>open drawer</button>
+      <button onClick={() => setOpen(false)}>close drawer</button>
+      <FeedbackCenterButton open={open} onOpen={() => setOpen(true)} />
+      <output data-testid="unread">{String(unread)}</output>
+      <FeedbackDrawer open={open} onClose={() => setOpen(false)} />
+    </>
+  );
 }
 
 beforeEach(() => {
   localStorage.setItem('flightarchive.ui.language', 'en');
 });
 afterEach(() => {
-  cleanup();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+  cleanupTestEnvironment();
 });
 
 describe('FeedbackProvider', () => {
-  it('auto-dismisses the hot success prompt but retains its terminal session record', async () => {
-    vi.useFakeTimers();
-    renderFeedback(<><ModuleButton module="flight-form" /><Inspector /></>);
-
-    fireEvent.click(screen.getByRole('button', { name: 'flight-form' }));
-    expect(screen.getByRole('alert').textContent).toContain('Saved.');
-    const first = JSON.parse(screen.getByTestId('records').textContent ?? '[]');
-    expect(first).toHaveLength(1);
-    expect(first[0]).toMatchObject({ finalState: 'succeeded', context: { form: 'flight-form' } });
-    expect(first[0].id.startsWith(first[0].createdAt)).toBe(true);
-
-    act(() => { vi.advanceTimersByTime(4000); });
-    act(() => { vi.advanceTimersByTime(500); });
-    await act(async () => { await Promise.resolve(); });
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(JSON.parse(screen.getByTestId('records').textContent ?? '[]')).toHaveLength(1);
+  it('derives the only Snackbar severity from each of the four notification states', () => {
+    expect(notificationSeverity('succeeded')).toBe('success');
+    expect(notificationSeverity('failed')).toBe('error');
+    expect(notificationSeverity('warning')).toBe('warning');
+    expect(notificationSeverity('info')).toBe('info');
   });
 
-  it('restarts the auto-hide timer for a consecutive toast with the same severity', async () => {
-    vi.useFakeTimers();
-    renderFeedback(<><ModuleButton module="first" /><ModuleButton module="second" /></>);
-    fireEvent.click(screen.getByRole('button', { name: 'first' }));
-    act(() => { vi.advanceTimersByTime(3000); });
-    fireEvent.click(screen.getByRole('button', { name: 'second' }));
+  it('creates exactly one record, one Snackbar, and unread state for one notification', () => {
+    renderFeedback(<><NotifyButton /><Inspector /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Saved.' }));
 
-    act(() => { vi.advanceTimersByTime(1500); });
-    expect(screen.getByRole('alert')).toBeTruthy();
-    act(() => { vi.advanceTimersByTime(3000); });
-    await act(async () => { await Promise.resolve(); });
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toContain('Saved.');
+    const records = JSON.parse(screen.getByTestId('records').textContent ?? '[]');
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ state: 'succeeded', source: 'session', context: { form: 'flight-form' } });
+    expect(records[0]).not.toHaveProperty('severity');
+    expect(records[0]).not.toHaveProperty('finalState');
+    expect(screen.getByTestId('unread').textContent).toBe('true');
+  });
+
+  it('shows same-tick notifications completely in FIFO order when closed', () => {
+    renderFeedback(<><SameTickFeedback /><Inspector /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'same tick' }));
+
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toContain('First toast.');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('alert').textContent).toContain('Second toast.');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('alert').textContent).toContain('Third toast.');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('alert')).toBeNull();
+
+    const records = JSON.parse(screen.getByTestId('records').textContent ?? '[]');
+    expect(records.map((record: { message: string }) => record.message)).toEqual(['Third toast.', 'Second toast.', 'First toast.']);
+  });
+
+  it('advances the FIFO after auto-hide', async () => {
+    vi.useFakeTimers();
+    renderFeedback(<SameTickFeedback />);
+    fireEvent.click(screen.getByRole('button', { name: 'same tick' }));
+    expect(screen.getByRole('alert').textContent).toContain('First toast.');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
+    expect(screen.getByRole('alert').textContent).toContain('Second toast.');
+  });
+
+  it('emits task transitions to Snackbar and unread without a notification record', () => {
+    renderFeedback(<><TransitionButton /><Inspector /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'transition' }));
+
+    expect(screen.getByRole('alert').textContent).toContain('Task queued.');
+    expect(JSON.parse(screen.getByTestId('records').textContent ?? '[]')).toHaveLength(0);
+    expect(screen.getByTestId('unread').textContent).toBe('true');
+  });
+
+  it('shows same-tick task transitions and a notification exactly once in emit FIFO order', async () => {
+    vi.useFakeTimers();
+    renderFeedback(<><SameTickMixedFeedback /><Inspector /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'mixed same tick' }));
+
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toContain('First task queued.');
+    expect(screen.queryByText('Second notification.')).toBeNull();
+    expect(screen.queryByText('Third task failed.')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toContain('Second notification.');
+    expect(screen.queryByText('First task queued.')).toBeNull();
+    expect(screen.queryByText('Third task failed.')).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toContain('Third task failed.');
+    expect(screen.queryByText('First task queued.')).toBeNull();
+    expect(screen.queryByText('Second notification.')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    const records = JSON.parse(screen.getByTestId('records').textContent ?? '[]');
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ message: 'Second notification.', state: 'warning', source: 'session' });
+  });
+
+  it('supports explicitly marking the session stream as read', () => {
+    renderFeedback(<ReadHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'notify' }));
+    expect(screen.getByTestId('unread').textContent).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'mark read' }));
+    expect(screen.getByTestId('unread').textContent).toBe('false');
+  });
+
+  it('exposes the top-bar unread dot state through its accessible button name', () => {
+    renderFeedback(<><NotifyButton /><FeedbackCenterButton open={false} onOpen={() => {}} /></>);
+    expect(screen.getByRole('button', { name: 'Notifications & Tasks: No Unread Activity' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Saved.' }));
+    expect(screen.getByRole('button', { name: 'Notifications & Tasks: Unread Activity' })).toBeTruthy();
+  });
+
+  it('marks read while open, including new events, without suppressing their Snackbar', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ days: [], nextCursor: null, hasMore: false }) })));
+    renderWithTaskStoreProviders(<DrawerHarness />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'drawer notify' }));
+    expect(screen.getByTestId('unread').textContent).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'open drawer' }));
+    await waitFor(() => expect(screen.getByTestId('unread').textContent).toBe('false'));
+
+    fireEvent.click(screen.getByText('notify while open'));
+    fireEvent.click(screen.getByTitle('Close'));
+    expect(screen.getAllByText('Open drawer event.').length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getByTestId('unread').textContent).toBe('false'));
+    fireEvent.click(screen.getByText('close drawer'));
+    expect(screen.getByTestId('unread').textContent).toBe('false');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Notifications & Tasks: No Unread Activity' })).toBeTruthy());
   });
 
   it('retains only the most recent 200 session records', () => {
@@ -93,37 +241,53 @@ describe('FeedbackProvider', () => {
     expect(records[199].message).toBe('Saved 5.');
   });
 
-  it('records errors and gives B4 a committed-but-unconfirmed explanation', () => {
-    renderFeedback(<><ModuleButton module="catalog-form" error /><Inspector /></>);
-    fireEvent.click(screen.getByRole('button', { name: 'catalog-form' }));
+  it('maps showError through the same failed notification path', () => {
+    renderFeedback(<Inspector />);
     fireEvent.click(screen.getByRole('button', { name: 'B4' }));
-
     const records = JSON.parse(screen.getByTestId('records').textContent ?? '[]');
-    expect(records).toHaveLength(2);
+    expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({
       code: 'resource-committed-refresh-failed',
-      finalState: 'failed',
+      state: 'failed',
       message: 'The change was submitted, but its latest status could not be confirmed. Refresh before trying again.',
     });
-    expect(records[1]).toMatchObject({ finalState: 'failed', context: { form: 'catalog-form' } });
   });
 
-  it('uses one provider stream for calls from different modules without duplicate records', () => {
-    renderFeedback(<><ModuleButton module="flights" /><ModuleButton module="resources" /><Inspector /></>);
-    fireEvent.click(screen.getByRole('button', { name: 'flights' }));
-    fireEvent.click(screen.getByRole('button', { name: 'resources' }));
-    const records = JSON.parse(screen.getByTestId('records').textContent ?? '[]');
-    expect(records).toHaveLength(2);
-    expect(records.map((record: { context: { form: string } }) => record.context.form)).toEqual(['resources', 'flights']);
-  });
-
-  it('renders retained frontend activity beside an empty backend task stream', async () => {
+  it('renders four distinct card labels instead of treating warning and info as completed', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ days: [], nextCursor: null, hasMore: false }) })));
-    renderFeedback(<><ModuleButton module="resources" /><TasksPage /></>);
-    fireEvent.click(screen.getByRole('button', { name: 'resources' }));
+    function FourStates() {
+      const { notify } = useFeedback();
+      const [open, setOpen] = useState(false);
+      return <>
+        <button onClick={() => {
+          notify('Succeeded notice', 'succeeded');
+          notify('Failed notice', 'failed');
+          notify('Warning notice', 'warning');
+          notify('Info notice', 'info');
+          setOpen(true);
+        }}>four states</button>
+        <FeedbackDrawer open={open} onClose={() => setOpen(false)} />
+      </>;
+    }
+    renderWithTaskStoreProviders(<FourStates />);
+    fireEvent.click(screen.getByRole('button', { name: 'four states' }));
 
-    expect((await screen.findByTestId('activity-record')).textContent).toContain('Saved.');
-    expect(screen.getByTestId('activity-record').textContent).toContain('Completed');
-    expect(await screen.findByText('No Background Tasks')).toBeTruthy();
+    expect(await screen.findByText('Succeeded')).toBeTruthy();
+    expect(screen.getByText('Failed')).toBeTruthy();
+    expect(screen.getByText('Warning')).toBeTruthy();
+    expect(screen.getByText('Info')).toBeTruthy();
+    expect(screen.queryByText('Completed')).toBeNull();
+  });
+
+  it('uses one provider stream and one Snackbar host without duplicate records', () => {
+    renderFeedback(<><NotifyButton message="Flights saved." /><NotifyButton message="Resources saved." /><Inspector /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Flights saved.' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resources saved.' }));
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(JSON.parse(screen.getByTestId('records').textContent ?? '[]')).toHaveLength(2);
   });
 });
+
+function renderFeedback(children: React.ReactNode) {
+  return renderWithFeedbackProviders(children);
+}

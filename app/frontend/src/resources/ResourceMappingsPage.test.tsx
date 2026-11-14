@@ -3,11 +3,13 @@
 // @vitest-environment jsdom
 
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ResourceReviewRow, ResourceReviewSnapshot, ResourceUse } from '../api/types';
-import { LanguageProvider, useTranslation } from '../i18n';
-import { HASH_ALGORITHMS } from '../rfg/api';
-import { AppStateProvider } from '../state/AppState';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import type { ResourceReviewRow, ResourceReviewSnapshot, ResourceUse, TaskRecord } from '../api/types';
+import { useFeedback } from '../feedback/FeedbackCenter';
+import { useTranslation } from '../i18n';
+import { HASH_ALGORITHMS, type HashAlgorithm } from '../rfg/api';
+import { useTaskStore } from '../state/TaskStore';
+import { renderWithAppProviders } from '../test/testUtils';
 import { ResourceMappingsPage } from './ResourceMappingsPage';
 
 afterEach(cleanup);
@@ -37,16 +39,51 @@ function LanguageToggle() {
   return <button type="button" onClick={toggleLanguage}>toggle language</button>;
 }
 
+function TaskStoreProbe() {
+  const { tasksById } = useTaskStore();
+  const { records } = useFeedback();
+  return (
+    <div>
+      <output aria-label="Task Store IDs">{[...tasksById.keys()].join(',')}</output>
+      <output aria-label="Session Record Count">{records.length}</output>
+    </div>
+  );
+}
+
+function queuedTask(id: string, virtualPaths: string[], algorithms: HashAlgorithm[]): TaskRecord {
+  const items = virtualPaths.flatMap((virtualPath) => algorithms.map((algorithm) => ({
+    virtualPath,
+    algorithm,
+    state: 'queued' as const,
+    code: null,
+    message: null,
+  })));
+  return {
+    id,
+    kind: 'fingerprints',
+    state: 'queued',
+    createdAt: '2026-09-24T10:00:00.000Z',
+    startedAt: null,
+    finishedAt: null,
+    total: items.length,
+    completed: 0,
+    succeeded: 0,
+    failed: 0,
+    items,
+  };
+}
+
 function renderPage(handler?: (url: string, init?: RequestInit) => Response | Promise<Response>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const handled = await handler?.(url, init);
     if (handled) return handled;
     if (url.includes('/resources/reconcile') || url.includes('/resources/review')) return { ok: true, json: async () => snapshot() } as Response;
+    if (url.includes('/api/tasks')) return { ok: true, json: async () => ({ days: [], nextCursor: null, hasMore: false }) } as Response;
     return { ok: true, json: async () => ({ count: 1, applied: 0, ambiguous: [], unmatched: [] }) } as Response;
   });
   vi.stubGlobal('fetch', fetchMock);
-  render(<LanguageProvider><AppStateProvider><LanguageToggle /><ResourceMappingsPage /></AppStateProvider></LanguageProvider>);
+  renderWithAppProviders(<><LanguageToggle /><TaskStoreProbe /><ResourceMappingsPage /></>);
   return fetchMock;
 }
 
@@ -404,6 +441,8 @@ it('refreshes the snapshot after a status action', async () => {
   fireEvent.click(screen.getByRole('tab', { name: /pending/i }));
   fireEvent.click(within(screen.getByText('inbox/new.png').closest('tr')!).getByRole('button', { name: 'Ignore Resource' }));
   expect(await screen.findByText('No Entries Found')).toBeTruthy();
+  expect(screen.getByLabelText('Session Record Count').textContent).toBe('1');
+  expect((await screen.findByRole('alert')).textContent).toContain('Ignored 1 resource');
 });
 
 it('reports a committed mutation refresh failure without reporting the mutation as failed', async () => {
@@ -421,9 +460,10 @@ it('reports a committed mutation refresh failure without reporting the mutation 
   await screen.findByRole('table');
   fireEvent.click(screen.getByRole('tab', { name: /pending/i }));
   fireEvent.click(within(screen.getByText('inbox/new.png').closest('tr')!).getByRole('button', { name: 'Ignore Resource' }));
-  expect(await screen.findByText('The change was submitted, but its latest status could not be confirmed. Refresh before trying again.')).toBeTruthy();
+  expect(await screen.findByText('Could not load the resource review. Try again.')).toBeTruthy();
   expect(screen.queryByText(/Could not ignore resource/)).toBeNull();
   expect(screen.queryByRole('table')).toBeNull();
+  expect(screen.getByLabelText('Session Record Count').textContent).toBe('1');
 });
 
 it('fingerprints exactly selected rows authorized by the snapshot', async () => {
@@ -440,7 +480,7 @@ it('fingerprints exactly selected rows authorized by the snapshot', async () => 
   expect(within(dialog).queryByText('objects/three.png')).toBeNull();
 });
 
-it('submits only each fingerprint target\'s missing algorithms in incremental mode', async () => {
+it('upserts every queued fingerprint task without creating a queued session card', async () => {
   const rows = [
     row({ virtualPath: 'objects/md5.png', fingerprints: ['md5'], uses: [flightUse], capabilities: { ...none, fingerprint: true } }),
     row({ virtualPath: 'objects/sha.png', fingerprints: ['sha256'], uses: [flightUse], capabilities: { ...none, fingerprint: true } }),
@@ -450,7 +490,8 @@ it('submits only each fingerprint target\'s missing algorithms in incremental mo
     if (url.includes('/resources/reconcile')) return { ok: true, json: async () => snapshot(rows) } as Response;
     if (url.includes('/resources/fingerprints')) {
       requests.push(JSON.parse(String(init?.body)) as { virtualPaths: string[]; algorithms: string[] });
-      return { ok: true, json: async () => ({ task: { id: `task-${requests.length}`, total: 1 } }) } as Response;
+      const request = requests.at(-1)!;
+      return { ok: true, json: async () => ({ task: queuedTask(`task-${requests.length}`, request.virtualPaths, request.algorithms as HashAlgorithm[]) }) } as Response;
     }
     return undefined as never;
   });
@@ -464,6 +505,32 @@ it('submits only each fingerprint target\'s missing algorithms in incremental mo
     expect.objectContaining({ virtualPaths: ['objects/md5.png'], algorithms: HASH_ALGORITHMS.filter((algorithm) => algorithm !== 'md5') }),
     expect.objectContaining({ virtualPaths: ['objects/sha.png'], algorithms: HASH_ALGORITHMS.filter((algorithm) => algorithm !== 'sha256') }),
   ]));
+  expect(screen.getByLabelText('Task Store IDs').textContent).toBe('task-1,task-2');
+  expect(screen.getByLabelText('Session Record Count').textContent).toBe('0');
+  expect(screen.queryByText(/Fingerprints queued/i)).toBeNull();
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Queued (task-1)');
+  fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Close' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Queued (task-2)');
+});
+
+it('reports a fingerprint enqueue failure once without a dialog error alert', async () => {
+  const rows = [row({ virtualPath: 'objects/live.png', uses: [flightUse], capabilities: { ...none, fingerprint: true } })];
+  renderPage((url) => {
+    if (url.includes('/resources/reconcile')) return { ok: true, json: async () => snapshot(rows) } as Response;
+    if (url.includes('/resources/fingerprints')) return { ok: false, status: 503, json: async () => ({ error: { code: 'unavailable', message: 'down' } }) } as Response;
+    return undefined as never;
+  });
+  await screen.findByRole('table');
+  fireEvent.click(screen.getByRole('tab', { name: /mapped/i }));
+  fireEvent.click(screen.getByRole('button', { name: 'Queue fingerprints for this business resource' }));
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Queue Calculation' }));
+
+  await waitFor(() => expect(screen.getByLabelText('Session Record Count').textContent).toBe('1'));
+  expect(document.querySelectorAll('.MuiSnackbar-root [role="alert"]')).toHaveLength(1);
+  expect(within(dialog).queryByRole('alert')).toBeNull();
+  expect(within(dialog).getByRole('button', { name: 'Queue Calculation' }).hasAttribute('disabled')).toBe(false);
 });
 
 it('renders the backend horizontal-dark airline usage role', async () => {

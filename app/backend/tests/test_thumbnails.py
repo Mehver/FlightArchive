@@ -4,16 +4,27 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import sqlite3
+import struct
 import threading
 import time
+import zlib
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from flightarchive.server import create_app
-from flightarchive.thumbnails import DATABASE_PATH, DEFAULT_MAX_SOURCE_BYTES, Thumbnail
+from flightarchive.thumbnails import (
+    DATABASE_PATH,
+    DEFAULT_MAX_SOURCE_BYTES,
+    Thumbnail,
+    render_rectangular_crop_webp,
+    render_webp,
+    thumbnail_profile_id,
+)
 from flightarchive.business_data import BusinessDataError
 
 
@@ -21,6 +32,222 @@ def _image_bytes(fmt: str = "PNG", size: tuple[int, int] = (640, 480), color: tu
     buffer = io.BytesIO()
     Image.new("RGB", size, color).save(buffer, fmt)
     return buffer.getvalue()
+
+
+def _png_chunks(source: bytes) -> list[tuple[bytes, bytes]]:
+    assert source.startswith(b"\x89PNG\r\n\x1a\n")
+    chunks = []
+    position = 8
+    while position < len(source):
+        length = struct.unpack(">I", source[position:position + 4])[0]
+        chunk_type = source[position + 4:position + 8]
+        data_start = position + 8
+        data_end = data_start + length
+        chunks.append((chunk_type, source[data_start:data_end]))
+        position = data_end + 4
+        if chunk_type == b"IEND":
+            break
+    return chunks
+
+
+def _png_from_chunks(chunks: list[tuple[bytes, bytes]]) -> bytes:
+    output = bytearray(b"\x89PNG\r\n\x1a\n")
+    for chunk_type, data in chunks:
+        output.extend(struct.pack(">I", len(data)))
+        output.extend(chunk_type)
+        output.extend(data)
+        output.extend(struct.pack(">I", zlib.crc32(chunk_type + data) & 0xffffffff))
+    return bytes(output)
+
+
+def _oriented_png(*, post_idat: bool) -> bytes:
+    """Make a 3x2 marked PNG with an orientation-6 eXIf chunk."""
+    image = Image.new("RGB", (300, 200))
+    colors = ((230, 20, 20), (20, 220, 20), (20, 20, 230), (220, 220, 20), (220, 20, 220), (20, 220, 220))
+    for index, color in enumerate(colors):
+        left, top = (index % 3) * 100, (index // 3) * 100
+        for x in range(left, left + 100):
+            for y in range(top, top + 100):
+                image.putpixel((x, y), color)
+    exif = Image.Exif()
+    exif[274] = 6
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG", exif=exif)
+    original_chunks = _png_chunks(buffer.getvalue())
+    exif_chunk = next((kind, data) for kind, data in original_chunks if kind == b"eXIf")
+    chunks = [(kind, data) for kind, data in original_chunks if kind != b"eXIf"]
+    if post_idat:
+        index = max(index for index, (kind, _) in enumerate(chunks) if kind == b"IDAT") + 1
+    else:
+        index = next(index for index, (kind, _) in enumerate(chunks) if kind == b"IDAT")
+    chunks.insert(index, exif_chunk)
+    return _png_from_chunks(chunks)
+
+
+def test_png_post_idat_exif_orientation_applies_to_thumbnail_and_crop():
+    source = _oriented_png(post_idat=True)
+    thumbnail, width, height = render_webp(source, max_dimension=512, quality=100)
+    rendered = Image.open(io.BytesIO(thumbnail)).convert("RGB")
+    assert (width, height) == rendered.size == (200, 300)
+    # Orientation 6 turns the original bottom-left yellow block into top-left.
+    top_left = rendered.getpixel((50, 50))
+    assert top_left[0] > 150 and top_left[1] > 150 and top_left[2] < 100
+    crop, width, height = render_rectangular_crop_webp(source, (100, 150, 200, 300, 0), max_dimension=512, quality=100)
+    rendered_crop = Image.open(io.BytesIO(crop)).convert("RGB")
+    assert (width, height) == rendered_crop.size == (200, 300)
+    top_left, top_right = rendered_crop.getpixel((50, 50)), rendered_crop.getpixel((150, 50))
+    middle_left, middle_right = rendered_crop.getpixel((50, 150)), rendered_crop.getpixel((150, 150))
+    assert top_left[0] > 150 and top_left[1] > 150 and top_left[2] < 100  # yellow
+    assert top_right[0] > 150 and top_right[1] < 100 and top_right[2] < 100  # red
+    assert middle_left[0] > 150 and middle_left[1] < 100 and middle_left[2] > 150  # magenta
+    assert middle_right[0] < 100 and middle_right[1] > 150 and middle_right[2] < 100  # green
+
+
+def test_png_pre_idat_exif_orientation_is_not_double_applied():
+    thumbnail, width, height = render_webp(_oriented_png(post_idat=False), max_dimension=512, quality=100)
+    rendered = Image.open(io.BytesIO(thumbnail)).convert("RGB")
+    assert (width, height) == rendered.size == (200, 300)
+    top_left = rendered.getpixel((50, 50))
+    assert top_left[0] > 150 and top_left[1] > 150 and top_left[2] < 100
+
+
+def test_png_without_exif_keeps_its_original_orientation():
+    thumbnail, width, height = render_webp(_image_bytes(size=(300, 200)), max_dimension=512)
+    assert (width, height) == Image.open(io.BytesIO(thumbnail)).size == (300, 200)
+
+
+@pytest.mark.parametrize("encoding", ["png-pre-idat", "png-post-idat", "jpeg"])
+@pytest.mark.parametrize(
+    ("orientation", "expected_rows"),
+    [
+        (2, ("CBA", "FED")),  # horizontal mirror
+        (3, ("FED", "CBA")),  # half turn
+        (4, ("DEF", "ABC")),  # vertical mirror
+        (5, ("AD", "BE", "CF")),  # top-left diagonal reflection
+        (6, ("DA", "EB", "FC")),  # clockwise quarter turn
+        (7, ("FC", "EB", "DA")),  # bottom-right diagonal reflection
+        (8, ("CF", "BE", "AD")),  # counterclockwise quarter turn
+    ],
+)
+def test_exif_grid_coordinates_match_for_thumbnail_and_paper_crop(encoding, orientation, expected_rows):
+    # The stored, non-square grid is ABC / DEF. These literal display grids
+    # are the oracle: no renderer helper or Pillow transpose builds expectations.
+    colors = dict(zip("ABCDEF", (
+        (230, 20, 20), (20, 220, 20), (20, 20, 230),
+        (220, 220, 20), (220, 20, 220), (20, 220, 220),
+    )))
+    cell = 40
+    image = Image.new("RGB", (3 * cell, 2 * cell))
+    for row, labels in enumerate(("ABC", "DEF")):
+        for column, label in enumerate(labels):
+            image.paste(colors[label], (column * cell, row * cell, (column + 1) * cell, (row + 1) * cell))
+    exif = Image.Exif()
+    exif[274] = orientation
+    buffer = io.BytesIO()
+    if encoding == "jpeg":
+        image.save(buffer, "JPEG", exif=exif, quality=100, subsampling=0)
+        source = buffer.getvalue()
+    else:
+        image.save(buffer, "PNG", exif=exif)
+        chunks = _png_chunks(buffer.getvalue())
+        exif_chunk = next(chunk for chunk in chunks if chunk[0] == b"eXIf")
+        chunks = [chunk for chunk in chunks if chunk[0] != b"eXIf"]
+        idat_indices = [index for index, chunk in enumerate(chunks) if chunk[0] == b"IDAT"]
+        index = min(idat_indices) if encoding == "png-pre-idat" else max(idat_indices) + 1
+        chunks.insert(index, exif_chunk)
+        source = _png_from_chunks(chunks)
+
+    expected_size = (len(expected_rows[0]) * cell, len(expected_rows) * cell)
+    width, height = expected_size
+    outputs = (
+        render_webp(source, max_dimension=512, quality=100),
+        render_rectangular_crop_webp(
+            source, (width / 2, height / 2, width, height, 0), max_dimension=512, quality=100,
+        ),
+    )
+    for payload, actual_width, actual_height in outputs:
+        rendered = Image.open(io.BytesIO(payload)).convert("RGB")
+        assert (actual_width, actual_height) == rendered.size == expected_size
+        for row, labels in enumerate(expected_rows):
+            for column, label in enumerate(labels):
+                coordinate = (column * cell + cell // 2, row * cell + cell // 2)
+                actual = rendered.getpixel(coordinate)
+                assert all(abs(value - expected) <= 12 for value, expected in zip(actual, colors[label])), (
+                    encoding, orientation, coordinate, label, actual,
+                )
+
+
+def test_png_bad_post_idat_exif_crc_is_ignored_without_rejecting_image():
+    chunks = _png_chunks(_oriented_png(post_idat=True))
+    payload = bytearray(_png_from_chunks(chunks))
+    exif_offset = payload.index(b"eXIf")
+    payload[exif_offset + 4] ^= 1
+    thumbnail, width, height = render_webp(bytes(payload), max_dimension=512)
+    assert (width, height) == Image.open(io.BytesIO(thumbnail)).size == (300, 200)
+
+
+def test_png_idat_payload_pseudo_exif_chunk_is_not_scanned_as_metadata():
+    chunks = _png_chunks(_image_bytes(size=(300, 200)))
+    exif_payload = _png_chunks(_oriented_png(post_idat=True))[-2][1]
+    pseudo_chunk = (
+        struct.pack(">I", len(exif_payload))
+        + b"eXIf"
+        + exif_payload
+        + struct.pack(">I", zlib.crc32(b"eXIf" + exif_payload) & 0xffffffff)
+    )
+    idat_index = next(index for index, (kind, _) in enumerate(chunks) if kind == b"IDAT")
+    kind, compressed_pixels = chunks[idat_index]
+    chunks[idat_index] = (kind, compressed_pixels + pseudo_chunk)
+
+    thumbnail, width, height = render_webp(_png_from_chunks(chunks), max_dimension=512)
+
+    assert (width, height) == Image.open(io.BytesIO(thumbnail)).size == (300, 200)
+
+
+def test_png_malformed_exif_after_valid_orientation_keeps_valid_orientation():
+    chunks = _png_chunks(_oriented_png(post_idat=True))
+    iend_index = next(index for index, (kind, _) in enumerate(chunks) if kind == b"IEND")
+    chunks.insert(iend_index, (b"eXIf", b"not a TIFF"))
+    thumbnail, width, height = render_webp(_png_from_chunks(chunks), max_dimension=512, quality=100)
+    rendered = Image.open(io.BytesIO(thumbnail)).convert("RGB")
+    assert (width, height) == rendered.size == (200, 300)
+    top_left = rendered.getpixel((50, 50))
+    assert top_left[0] > 150 and top_left[1] > 150 and top_left[2] < 100
+
+
+def test_png_oversized_exif_is_ignored_without_rotating_image():
+    chunks = _png_chunks(_image_bytes(size=(300, 200)))
+    iend_index = next(index for index, (kind, _) in enumerate(chunks) if kind == b"IEND")
+    chunks.insert(iend_index, (b"eXIf", b"x" * (1024 * 1024 + 1)))
+    thumbnail, width, height = render_webp(_png_from_chunks(chunks), max_dimension=512)
+    assert (width, height) == Image.open(io.BytesIO(thumbnail)).size == (300, 200)
+
+
+def test_png_non_exif_crc_failure_does_not_discard_valid_orientation():
+    chunks = _png_chunks(_oriented_png(post_idat=True))
+    iend_index = next(index for index, (kind, _) in enumerate(chunks) if kind == b"IEND")
+    chunks.insert(iend_index, (b"faKe", b"ignored metadata"))
+    payload = bytearray(_png_from_chunks(chunks))
+    chunk_offset = payload.index(b"faKe")
+    payload[chunk_offset + 4 + len(b"ignored metadata")] ^= 1
+    thumbnail, width, height = render_webp(bytes(payload), max_dimension=512, quality=100)
+    rendered = Image.open(io.BytesIO(thumbnail)).convert("RGB")
+    assert (width, height) == rendered.size == (200, 300)
+    top_left = rendered.getpixel((50, 50))
+    assert top_left[0] > 150 and top_left[1] > 150 and top_left[2] < 100
+
+
+def test_png_malformed_tail_is_ignored_without_crashing():
+    source = _oriented_png(post_idat=True)
+    for malformed in (source[:-12], source[:-1], source[:-16] + struct.pack(">I", 0x7fffffff) + source[-12:-8]):
+        thumbnail, width, height = render_webp(malformed, max_dimension=512)
+        assert (width, height) == Image.open(io.BytesIO(thumbnail)).size == (300, 200)
+
+
+def test_thumbnail_profile_revision_invalidates_pre_revision_profile():
+    arguments = {"max_dimension": 512, "quality": 82, "max_source_bytes": 256 * 1024 * 1024, "max_source_pixels": 100_000_000}
+    old_canonical = '{"maxDimension":512,"maxSourceBytes":268435456,"maxSourcePixels":100000000,"quality":82}'
+    assert thumbnail_profile_id(**arguments) != hashlib.sha256(old_canonical.encode("utf-8")).hexdigest()
 
 
 def app(tmp_path, files: dict[str, bytes], *, cache: bool = True):

@@ -11,6 +11,6 @@ A containerized flight-history service:
 - delegates resource cataloguing and mappings to RFG.
 """
 
-__version__ = "1.0.0"
+from .version import __version__
 
 APP_NAME = "FlightArchive"

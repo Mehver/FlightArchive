@@ -4,6 +4,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Box, useTheme } from '@mui/material';
 import { resourceDisplayUrl } from '../rfg/api';
+import { ImageLoadingIndicator } from '../components/ImageLoadingIndicator';
+import { useDelayedImageLoading } from '../components/useDelayedImageLoading';
 
 /** A symbol mark is always fitted inside a square, including when its host is round. */
 export function AirlineLogo({
@@ -20,6 +22,8 @@ export function AirlineLogo({
   height: number;
 }) {
   const [failed, setFailed] = useState(false);
+  const src = symbolLogoResourcePath ? resourceDisplayUrl(symbolLogoResourcePath) : null;
+  const { imageRef, showLoading, finishLoading } = useDelayedImageLoading(src, !failed);
   useEffect(() => setFailed(false), [symbolLogoResourcePath]);
   const hasSymbol = Boolean(symbolLogoResourcePath) && !failed;
   const side = Math.min(width, height);
@@ -28,18 +32,23 @@ export function AirlineLogo({
     <Box
       role="img"
       aria-label={label}
-      sx={{ width, height, flex: '0 0 auto', display: 'grid', placeItems: 'center', overflow: 'hidden' }}
-    >
+      sx={{ position: 'relative', width, height, flex: '0 0 auto', display: 'grid', placeItems: 'center', overflow: 'hidden' }}
+      >
       {hasSymbol ? (
-        <Box
-          component="img"
-          src={resourceDisplayUrl(symbolLogoResourcePath!)}
-          alt=""
-          aria-hidden
-          loading="lazy"
-          onError={() => setFailed(true)}
-          sx={{ width: side, height: side, objectFit: 'contain', display: 'block' }}
-        />
+        <>
+          <Box
+            component="img"
+            ref={imageRef}
+            src={src!}
+            alt=""
+            aria-hidden
+            loading="lazy"
+            onLoad={finishLoading}
+            onError={() => { finishLoading(); setFailed(true); }}
+            sx={{ width: side, height: side, objectFit: 'contain', display: 'block' }}
+          />
+          {showLoading ? <ImageLoadingIndicator size={Math.min(20, side / 2)} /> : null}
+        </>
       ) : (
         <Box
           aria-hidden
@@ -76,23 +85,31 @@ export function AirlineHorizontalLogo({
   const [sourceIndex, setSourceIndex] = useState(0);
   useEffect(() => setSourceIndex(0), [sources]);
   const src = sources[sourceIndex];
+  const { imageRef, showLoading, finishLoading } = useDelayedImageLoading(src);
   if (!src) return null;
 
   return (
     <Box
-      component="img"
-      src={src}
-      alt={label}
-      loading="eager"
-      onError={() => setSourceIndex((index) => index + 1)}
-      sx={{
-        display: 'block',
-        width: '100%',
-        height: '100%',
-        maxWidth,
-        maxHeight,
-        objectFit: 'contain',
-      }}
-    />
+      sx={{ position: 'relative', display: 'block', width: '100%', height: '100%', maxWidth, maxHeight }}
+    >
+      <Box
+        component="img"
+        ref={imageRef}
+        src={src}
+        alt={label}
+        loading="eager"
+        onLoad={finishLoading}
+        onError={() => { finishLoading(); setSourceIndex((index) => index + 1); }}
+        sx={{
+          display: 'block',
+          width: '100%',
+          height: '100%',
+          maxWidth,
+          maxHeight,
+          objectFit: 'contain',
+        }}
+      />
+      {showLoading ? <ImageLoadingIndicator /> : null}
+    </Box>
   );
 }

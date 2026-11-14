@@ -611,7 +611,7 @@ export function PaperBoardingPassStudio({
       const paperLayouts = { ...(flight.paperBoardingPassLayouts ?? {}) };
       paperLayouts[slot as 'paperBoardingPassFront' | 'paperBoardingPassBack'] = layout;
       const result = await api.updateFlight(flight.id, { paperBoardingPassLayouts: paperLayouts });
-      notify(t('studioSaved'), 'success', { action: t('studioSave'), form: t('scanStudioTitle', { slot: t(SLOT_LABEL_KEY[slot]) }) });
+      notify(t('studioSaved'), 'succeeded', { action: t('studioSave'), form: t('scanStudioTitle', { slot: t(SLOT_LABEL_KEY[slot]) }) });
       onSaved(result.flight);
       onClose();
     } catch (error) {
@@ -627,7 +627,7 @@ export function PaperBoardingPassStudio({
       const paperLayouts = { ...(flight.paperBoardingPassLayouts ?? {}) };
       delete paperLayouts[slot as 'paperBoardingPassFront' | 'paperBoardingPassBack'];
       const result = await api.updateFlight(flight.id, { paperBoardingPassLayouts: paperLayouts });
-      notify(t('studioLayoutCleared'), 'success', { action: t('studioClearLayout'), form: t('scanStudioTitle', { slot: t(SLOT_LABEL_KEY[slot]) }) });
+      notify(t('studioLayoutCleared'), 'succeeded', { action: t('studioClearLayout'), form: t('scanStudioTitle', { slot: t(SLOT_LABEL_KEY[slot]) }) });
       onSaved(result.flight);
       onClose();
     } catch (error) {

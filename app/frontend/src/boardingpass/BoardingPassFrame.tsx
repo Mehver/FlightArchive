@@ -37,6 +37,8 @@ import type { PaperBoardingPassLayout } from '../api/types';
 import { templateById } from '../scanstudio/templates';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { placementBox, slotState, type BoardingPassSlotKey } from './passPresentation';
+import { ImageLoadingIndicator } from '../components/ImageLoadingIndicator';
+import { useDelayedImageLoading } from '../components/useDelayedImageLoading';
 
 /** Aspect ratio shared by the bundled paper templates (247×100). */
 export const DEFAULT_FRAME_ASPECT = 247 / 100;
@@ -60,15 +62,19 @@ function ImageUnavailable() {
  *  broken-image fallback instead of an original-route download. */
 function CoverImage({ resourcePath, alt, contain = false }: { resourcePath: string; alt: string; contain?: boolean }) {
   const [failed, setFailed] = useState(false);
+  const src = resourceDisplayUrl(resourcePath);
+  const { imageRef, showLoading, finishLoading } = useDelayedImageLoading(src, !failed);
   useEffect(() => setFailed(false), [resourcePath]);
   if (failed) return <ImageUnavailable />;
-  return (
+  return <>
     <Box
       component="img"
-      src={resourceDisplayUrl(resourcePath)}
+      ref={imageRef}
+      src={src}
       alt={alt}
       loading="lazy"
-      onError={() => setFailed(true)}
+      onLoad={finishLoading}
+      onError={() => { finishLoading(); setFailed(true); }}
       sx={{
         position: 'absolute',
         inset: 0,
@@ -78,7 +84,8 @@ function CoverImage({ resourcePath, alt, contain = false }: { resourcePath: stri
         display: 'block',
       }}
     />
-  );
+    {showLoading ? <ImageLoadingIndicator /> : null}
+  </>;
 }
 
 /** The true prepared crop of one slot: the preview route returns the
@@ -89,15 +96,18 @@ function CoverImage({ resourcePath, alt, contain = false }: { resourcePath: stri
 function PreviewImage({ flightId, slot, alt }: { flightId: string; slot: BoardingPassSlotKey; alt: string }) {
   const src = boardingPassPreviewUrl(flightId, slot);
   const [failed, setFailed] = useState(false);
+  const { imageRef, showLoading, finishLoading } = useDelayedImageLoading(src, !failed);
   useEffect(() => setFailed(false), [src]);
   if (failed) return <ImageUnavailable />;
-  return (
+  return <>
     <Box
       component="img"
+      ref={imageRef}
       src={src}
       alt={alt}
       loading="lazy"
-      onError={() => setFailed(true)}
+      onLoad={finishLoading}
+      onError={() => { finishLoading(); setFailed(true); }}
       sx={{
         position: 'absolute',
         inset: 0,
@@ -107,7 +117,8 @@ function PreviewImage({ flightId, slot, alt }: { flightId: string; slot: Boardin
         display: 'block',
       }}
     />
-  );
+    {showLoading ? <ImageLoadingIndicator /> : null}
+  </>;
 }
 
 const paperFace = {

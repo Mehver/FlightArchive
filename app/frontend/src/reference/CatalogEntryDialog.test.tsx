@@ -4,9 +4,8 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { LanguageProvider } from '../i18n';
-import { AppStateProvider } from '../state/AppState';
+import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { renderWithAppProviders } from '../test/testUtils';
 import { CatalogEntryDialog, catalogEntryPayloadKey, isCatalogEntryFormValid } from './CatalogEntryDialog';
 
 afterEach(cleanup);
@@ -17,7 +16,7 @@ it('derives the keyed PUT identity from a normalized catalog form', () => {
 });
 
 function renderDialog(onSave = vi.fn()) {
-  render(<LanguageProvider><AppStateProvider><CatalogEntryDialog kind="airlines" open initial={null} saving={false} allianceSuggestions={['oneworld', 'SkyTeam', 'Star Alliance']} manufacturerSuggestions={[]} onSave={onSave} onClose={vi.fn()} /></AppStateProvider></LanguageProvider>);
+  renderWithAppProviders(<CatalogEntryDialog kind="airlines" open initial={null} saving={false} allianceSuggestions={['oneworld', 'SkyTeam', 'Star Alliance']} manufacturerSuggestions={[]} onSave={onSave} onClose={vi.fn()} />);
   const fields = screen.getAllByRole('textbox');
   fireEvent.change(fields[0], { target: { value: 'ZZ' } });
   fireEvent.change(fields[3], { target: { value: 'Zulu Air' } });
@@ -48,7 +47,7 @@ describe('CatalogEntryDialog alliance editor', () => {
 
 describe('CatalogEntryDialog aircraft type identifiers', () => {
   it('uppercases the ICAO input and exposes its four-character maximum', () => {
-    render(<LanguageProvider><AppStateProvider><CatalogEntryDialog kind="aircraft-types" open initial={null} saving={false} allianceSuggestions={[]} manufacturerSuggestions={[]} onSave={vi.fn()} onClose={vi.fn()} /></AppStateProvider></LanguageProvider>);
+    renderWithAppProviders(<CatalogEntryDialog kind="aircraft-types" open initial={null} saving={false} allianceSuggestions={[]} manufacturerSuggestions={[]} onSave={vi.fn()} onClose={vi.fn()} />);
     const icao = screen.getAllByRole('textbox')[0] as HTMLInputElement;
     expect(icao.maxLength).toBe(4);
     fireEvent.change(icao, { target: { value: 'a3b' } });
@@ -74,7 +73,7 @@ describe('CatalogEntryDialog aircraft type identifiers', () => {
 
   it('normalizes a blank manufacturer to null in the single manufacturer field', () => {
     const onSave = vi.fn();
-    render(<LanguageProvider><AppStateProvider><CatalogEntryDialog kind="aircraft-types" open initial={{ icao: 'TEST', iata: 'TST', manufacturer: '  ', displayName: 'Test type' }} saving={false} allianceSuggestions={[]} manufacturerSuggestions={[]} onSave={onSave} onClose={vi.fn()} /></AppStateProvider></LanguageProvider>);
+    renderWithAppProviders(<CatalogEntryDialog kind="aircraft-types" open initial={{ icao: 'TEST', iata: 'TST', manufacturer: '  ', displayName: 'Test type' }} saving={false} allianceSuggestions={[]} manufacturerSuggestions={[]} onSave={onSave} onClose={vi.fn()} />);
     expect(screen.getAllByRole('textbox')).toHaveLength(3);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ manufacturer: null }));
@@ -82,7 +81,7 @@ describe('CatalogEntryDialog aircraft type identifiers', () => {
 
   it('offers manufacturer suggestions while saving an arbitrary typed manufacturer', () => {
     const onSave = vi.fn();
-    render(<LanguageProvider><AppStateProvider><CatalogEntryDialog kind="aircraft-types" open initial={{ icao: 'TEST', iata: 'TST', manufacturer: null, displayName: 'Test type' }} saving={false} allianceSuggestions={[]} manufacturerSuggestions={['Airbus', 'Boeing']} onSave={onSave} onClose={vi.fn()} /></AppStateProvider></LanguageProvider>);
+    renderWithAppProviders(<CatalogEntryDialog kind="aircraft-types" open initial={{ icao: 'TEST', iata: 'TST', manufacturer: null, displayName: 'Test type' }} saving={false} allianceSuggestions={[]} manufacturerSuggestions={['Airbus', 'Boeing']} onSave={onSave} onClose={vi.fn()} />);
     const input = screen.getByRole('combobox', { name: 'Manufacturer' });
     fireEvent.mouseDown(input);
     expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Airbus', 'Boeing']);
@@ -95,7 +94,7 @@ describe('CatalogEntryDialog aircraft type identifiers', () => {
 describe('CatalogEntryDialog airport terminals', () => {
   it('adds, deduplicates, and removes terminal tags before saving', () => {
     const onSave = vi.fn();
-    render(<LanguageProvider><AppStateProvider><CatalogEntryDialog kind="airports" open initial={{ code: 'PEK', icao: 'ZBAA', nameZh: '', nameEn: 'Beijing', cityZh: '', cityEn: '', countryZh: '', countryEn: '', terminals: ['T1'] }} saving={false} allianceSuggestions={[]} manufacturerSuggestions={[]} onSave={onSave} onClose={vi.fn()} /></AppStateProvider></LanguageProvider>);
+    renderWithAppProviders(<CatalogEntryDialog kind="airports" open initial={{ code: 'PEK', icao: 'ZBAA', nameZh: '', nameEn: 'Beijing', cityZh: '', cityEn: '', countryZh: '', countryEn: '', terminals: ['T1'] }} saving={false} allianceSuggestions={[]} manufacturerSuggestions={[]} onSave={onSave} onClose={vi.fn()} />);
     const input = screen.getByRole('textbox', { name: 'Add Terminal' });
     fireEvent.change(input, { target: { value: 'T2, t2' } });
     fireEvent.keyDown(input, { key: 'Enter' });

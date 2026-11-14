@@ -3,7 +3,7 @@
 
 import type { KeyboardEvent } from 'react';
 import {
-  Alert, Box, Card, CardActionArea, Checkbox, Chip, Pagination, Table, TableBody,
+  Alert, Box, Button, Card, CardActionArea, Checkbox, Chip, Pagination, Table, TableBody,
   TableCell, TableContainer, TableHead, TableRow, TextField, ToggleButton,
   ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
@@ -75,7 +75,8 @@ export function ResourceBrowser({ browser, label, multiple = false }: ResourceBr
         <ToggleButton value="list" aria-label={t('resourceViewList')}><Tooltip title={t('resourceViewList')}><ViewListOutlinedIcon fontSize="small" /></Tooltip></ToggleButton>
       </ToggleButtonGroup>
     </Box>
-    {browser.error ? <Alert severity="error">{t(browser.error)}</Alert>
+    {browser.loadError ? <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => void browser.retryLoad()}>{t('retry')}</Button>}>{t(browser.loadError)}</Alert>
+      : browser.actionError ? <Alert severity="error">{t(browser.actionError)}</Alert>
       : browser.loading ? <Typography>{t('resourceLoading')}</Typography>
       : browser.visible.length === 0 ? <EmptyState title={t('noEntries')} />
       : <>

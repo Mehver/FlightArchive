@@ -24,7 +24,6 @@ function dialog(onCalculate = vi.fn()) {
         open
         targets={[target('objects/stored.png', HASH_ALGORITHMS), target('objects/missing.png', [])]}
         busy={false}
-        error={null}
         onCalculate={onCalculate}
         onClose={vi.fn()}
       />

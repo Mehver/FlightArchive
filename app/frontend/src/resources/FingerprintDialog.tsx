@@ -8,8 +8,8 @@
  * or airline logos can be fingerprinted, and successful values are persisted
  * onto their RFG mapping entries by the backend — never by the browser.
  *
- * The dialog is fully controlled: the parent owns enqueueing, busy state and
- * errors (including 409 ETag conflicts); the task drawer owns terminal status.
+ * The dialog is fully controlled: the parent owns enqueueing and busy state;
+ * the task drawer owns terminal status and unified feedback owns enqueue errors.
  * The dialog
  * only owns the algorithm selection, and derives the concrete target list
  * at calculate time from the latest props so a background reload can never
@@ -20,7 +20,6 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   Box,
   Button,
   Checkbox,
@@ -107,7 +106,6 @@ export function FingerprintDialog({
   open,
   targets,
   busy,
-  error,
   onCalculate,
   onClose,
 }: {
@@ -115,7 +113,6 @@ export function FingerprintDialog({
   /** Eligible targets resolved from the latest rows. */
   targets: FingerprintTarget[];
   busy: boolean;
-  error: string | null;
   onCalculate: (virtualPaths: string[], algorithms: HashAlgorithm[], forceOverwrite: boolean) => void;
   onClose: () => void;
 }) {
@@ -177,12 +174,6 @@ export function FingerprintDialog({
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           {t('fingerprintPerceptualHint')}
         </Typography>
-
-        {error ? (
-          <Alert severity="error" sx={{ mb: 2 }} role="alert">
-            {error}
-          </Alert>
-        ) : null}
 
         <Paper variant="outlined" sx={{ p: 1.5, mb: 2, maxHeight: targets.length > 1 ? 180 : undefined, overflow: 'auto' }}>
           {targets.map((target) => (

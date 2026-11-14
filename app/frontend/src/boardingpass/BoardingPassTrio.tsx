@@ -31,6 +31,8 @@ import { resourceDisplayUrl } from '../rfg/api';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { BoardingPassFrame, DEFAULT_FRAME_ASPECT } from './BoardingPassFrame';
 import { BOARDING_PASS_SLOTS, slotLayout, slotResourcePath, slotState, type BoardingPassSlotKey } from './passPresentation';
+import { ImageLoadingIndicator } from '../components/ImageLoadingIndicator';
+import { useDelayedImageLoading } from '../components/useDelayedImageLoading';
 
 type DisplaySlotKey = BoardingPassSlotKey | 'electronicBoardingPass';
 
@@ -69,6 +71,7 @@ function BackingSheet({
 }) {
   const src = resourcePath === null ? null : prepared ? boardingPassPreviewUrl(flightId, slot) : resourceDisplayUrl(resourcePath);
   const [failed, setFailed] = useState(false);
+  const { imageRef, showLoading, finishLoading } = useDelayedImageLoading(src, !failed);
   useEffect(() => setFailed(false), [src]);
   return (
     <Box
@@ -91,13 +94,16 @@ function BackingSheet({
       {src && !failed ? (
         <Box
           component="img"
+          ref={imageRef}
           src={src}
           alt={alt}
           loading="lazy"
-          onError={() => setFailed(true)}
+          onLoad={finishLoading}
+          onError={() => { finishLoading(); setFailed(true); }}
           sx={{ width: '100%', height: '100%', objectFit: prepared ? 'contain' : 'cover', display: 'block', opacity: 0.85 }}
         />
       ) : null}
+      {showLoading ? <ImageLoadingIndicator size={16} /> : null}
     </Box>
   );
 }
@@ -106,6 +112,10 @@ function BackingSheet({
  * so they deliberately show a status rather than issuing a request that cannot
  * succeed. An unprepared bound scan keeps its generic thumbnail. */
 function ElectronicMiniCard({ resourcePath, prepared, alt, savedLayoutLabel }: { resourcePath: string | null; prepared: boolean; alt: string; savedLayoutLabel: string }) {
+  const src = !prepared && resourcePath ? resourceDisplayUrl(resourcePath) : null;
+  const [failed, setFailed] = useState(false);
+  const { imageRef, showLoading, finishLoading } = useDelayedImageLoading(src, !failed);
+  useEffect(() => setFailed(false), [src]);
   return (
     <Box
       role="img"
@@ -138,18 +148,19 @@ function ElectronicMiniCard({ resourcePath, prepared, alt, savedLayoutLabel }: {
       ) : (
         <>
           <QrCode2OutlinedIcon sx={{ position: 'absolute', fontSize: 20 }} />
-          {resourcePath ? (
+          {src && !failed ? (
             <Box
               component="img"
-              src={resourceDisplayUrl(resourcePath)}
+              ref={imageRef}
+              src={src}
               alt={alt}
               loading="lazy"
               sx={{ position: 'relative', width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-              onError={(e) => {
-                e.currentTarget.style.display = 'none';
-              }}
+              onLoad={finishLoading}
+              onError={() => { finishLoading(); setFailed(true); }}
             />
           ) : null}
+          {showLoading ? <ImageLoadingIndicator size={14} /> : null}
         </>
       )}
     </Box>
