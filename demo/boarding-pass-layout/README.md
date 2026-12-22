@@ -26,4 +26,4 @@ Then open http://localhost:8000/. The OpenCV.js runtime is loaded from CDN fallb
 
 ## License
 
-BSD 3-Clause, Copyright (c) 2026 Mehver (https://github.com/Mehver). OpenCV.js is Apache-2.0.
+Released under both **`BSD 3-Clause License`** and **`MIT + NO CLAUDE License (MITNC-1.0)`**, which apply concurrently. Copyright (c) 2026 Mehver (https://github.com/Mehver). OpenCV.js is Apache-2.0.

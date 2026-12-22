@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Mehver (https://github.com/Mehver)
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND LicenseRef-MITNC-1.0
 //
 // Boarding-pass crop & layout dialog.
-// (BSD 3-Clause License, Copyright (c) 2026 Mehver
+// (BSD-3-Clause AND LicenseRef-MITNC-1.0, Copyright (c) 2026 Mehver
 // (https://github.com/Mehver). All rights reserved.)
 //
 // Canonical geometry model:

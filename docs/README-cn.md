@@ -5,6 +5,8 @@
     <a href="https://github.com/Mehver/FlightArchive"><img src="https://img.shields.io/badge/-GitHub-3A3A3A?style=flat&amp;logo=GitHub&amp;logoColor=white" referrerpolicy="no-referrer" alt="FlightArchive GitHub 仓库"></a>
 	<a href='https://github.com/Mehver/FlightArchive/pkgs/container/flightarchive'><img src="https://img.shields.io/badge/-GHCR-8957E5?style=flat&amp;logo=GitHub&amp;logoColor=white" alt="GHCR"></a>
 	<a href='https://hub.docker.com/r/mehver/flightarchive'><img src="https://img.shields.io/badge/-DockerHub-1c90ed?style=flat&amp;logo=Docker&amp;logoColor=white" alt="DockerHub"></a>
+	<a href='https://opensource.org/license/bsd-3-clause'><img src="https://img.shields.io/badge/License-BSD--3--Clause-blue.svg" alt=""/></a>
+	<a href='https://github.com/the-shop/mitnc'><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt=""/></a>
 </div>
 
 ## 1 简介
@@ -208,8 +210,10 @@ docker build -f app/Dockerfile -t flightarchive:local app
 
 ## 5 许可证
 
-本项目采用 BSD 3-Clause 许可证发布。在适当署名的前提下可以复用代码。
+本项目同时采用 **`BSD 3-Clause License`** 与 **`MIT + NO CLAUDE License (MITNC-1.0)`** 发布，两种协议并列适用，需同时遵守。代码可以在注明出处且同时遵守两种协议的前提下自由使用与再发布。
 
 Copyright (c) 2026 Mehver (https://github.com/Mehver). All rights reserved.
+
+完整协议文本见 [LICENSE](../LICENSE) 与 [LICENSE-MITNC](../LICENSE-MITNC)。
 
 所有依赖均为开源软件，并采用宽松许可证。未包含 copyleft（例如 GPL 或 AGPL）组件。

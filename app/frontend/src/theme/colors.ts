@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Mehver (https://github.com/Mehver)
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND LicenseRef-MITNC-1.0
 
 import type { Airline, FlightRecord, HexColor } from '../api/types';
 import { alpha } from '@mui/material/styles';

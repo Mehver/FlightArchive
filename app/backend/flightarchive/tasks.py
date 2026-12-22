@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Mehver (https://github.com/Mehver)
-# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-License-Identifier: BSD-3-Clause AND LicenseRef-MITNC-1.0
 
 """Process-local fingerprint scheduling with append-only JSONL history."""
 from __future__ import annotations

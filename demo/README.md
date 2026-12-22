@@ -30,4 +30,4 @@ OpenCV.js is downloaded from a CDN at runtime. Only the layout demo requires a l
 
 ## License
 
-The detector, the two demos, and the layout templates are BSD 3-Clause, Copyright (c) 2026 Mehver (https://github.com/Mehver). OpenCV.js is Apache-2.0 (`@techstark/opencv-js`). See the repository `LICENSE` file.
+The detector, the two demos, and the layout templates are released under both **`BSD 3-Clause License`** and **`MIT + NO CLAUDE License (MITNC-1.0)`**, which apply concurrently. Copyright (c) 2026 Mehver (https://github.com/Mehver). OpenCV.js is Apache-2.0 (`@techstark/opencv-js`). See the repository `LICENSE` and `LICENSE-MITNC` files.

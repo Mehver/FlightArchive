@@ -5,6 +5,8 @@
     <a href="https://github.com/Mehver/FlightArchive"><img src="https://img.shields.io/badge/-GitHub-3A3A3A?style=flat&amp;logo=GitHub&amp;logoColor=white" referrerpolicy="no-referrer" alt="FlightArchive on GitHub"></a>
 	<a href='https://github.com/Mehver/FlightArchive/pkgs/container/flightarchive'><img src="https://img.shields.io/badge/-GHCR-8957E5?style=flat&amp;logo=GitHub&amp;logoColor=white" alt="GHCR"></a>
 	<a href='https://hub.docker.com/r/mehver/flightarchive'><img src="https://img.shields.io/badge/-DockerHub-1c90ed?style=flat&amp;logo=Docker&amp;logoColor=white" alt="DockerHub"></a>
+	<a href='https://opensource.org/license/bsd-3-clause'><img src="https://img.shields.io/badge/License-BSD--3--Clause-blue.svg" alt=""/></a>
+	<a href='https://github.com/the-shop/mitnc'><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt=""/></a>
 </div>
 
 ## 1 Description
@@ -208,8 +210,10 @@ On Windows, `tools/BuildAll.bat` builds the same local image. `tools/BuildAndRun
 
 ## 5 License
 
-This project is released under the BSD 3-Clause License. Code may be reused with proper attribution.
+This project is released under both **`BSD 3-Clause License`** and **`MIT + NO CLAUDE License (MITNC-1.0)`**, which apply concurrently. Code may be reused with proper attribution and in compliance with both licenses.
 
 Copyright (c) 2026 Mehver (https://github.com/Mehver). All rights reserved.
+
+See [LICENSE](LICENSE) and [LICENSE-MITNC](LICENSE-MITNC) for the full license texts.
 
 All dependencies are open-source and licensed under permissive licenses. No copyleft (for example GPL or AGPL) components are included.

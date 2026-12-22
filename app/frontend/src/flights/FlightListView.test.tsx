@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Mehver (https://github.com/Mehver)
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND LicenseRef-MITNC-1.0
 
 /**
  * Interaction contract of the archive list view: clicking a row opens the

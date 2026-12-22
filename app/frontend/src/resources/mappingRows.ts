@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Mehver (https://github.com/Mehver)
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND LicenseRef-MITNC-1.0
 
 /** Thin presentation adapter for the backend-authoritative review snapshot.
  * It deliberately does not join, classify, or rebuild resource usage. */
